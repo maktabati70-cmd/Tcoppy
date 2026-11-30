@@ -45,6 +45,8 @@ class CopyService : Service() {
             private set
         @Volatile var sessionStartMs = 0L
             private set
+        @Volatile var sessionStartCopied = 0L
+            private set
 
         private val logLines = ArrayDeque<String>()
         private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -90,6 +92,7 @@ class CopyService : Service() {
     @Volatile private var current: Progress? = null
     /** رسائل قُرئت مسبقاً أثناء تجميع الألبوم (null = غير موجودة) */
     private val peeked = HashMap<Long, JSONObject?>()
+    private var skipSys = 0      // رسائل نظام في التتابع الحالي
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -136,6 +139,7 @@ class CopyService : Service() {
         current = pg
         sessionStartId = pg.nextId
         sessionStartMs = System.currentTimeMillis()
+        sessionStartCopied = pg.copied
 
         var errorStop = false
         var errorMsg = ""
@@ -159,6 +163,14 @@ class CopyService : Service() {
             if (!sc.ok) throw IllegalStateException(translate(sc.description, "source"))
             val minEnd = (sc.result as? JSONObject)?.optJSONObject("pinned_message")?.optLong("message_id") ?: 0L
             if (cfg.commandsOn && owner.isNotEmpty()) startPoller()
+
+            // تقدير عدد منشورات المصدر مرة كل 6 ساعات (لعرض المتبقي والوقت المتوقع)
+            if (cfg.needsInspect && cfg.endId == 0L && Prefs.srcLastAge(this, cfg.source) > 6 * 3600_000L) {
+                setStatus("جارِ تقدير حجم القناة…")
+                val est = estimateLast(pg.nextId, minEnd)
+                Prefs.setSrcLast(this, cfg.source, est, stamp = true)
+                log("آخر منشور في المصدر تقريباً: #$est")
+            }
 
             loop@ while (!stopRequested) {
                 if (!waitSchedule()) break@loop
@@ -238,10 +250,16 @@ class CopyService : Service() {
                         netRetries = 0
                         pg = apply(pg, o)
                         Prefs.addToday(this, o.copied)
-                        if (o.lastFound >= 0 && missingStreak > 0)
-                            log("🕳 تخطّي $missingStreak رقم غير موجود (محذوف أو رسالة نظام)")
+                        if (o.lastFound >= 0 && missingStreak > 0) {
+                            val parts = ArrayList<String>()
+                            if (skipSys > 0) parts.add("$skipSys رسالة نظام")
+                            if (missingStreak - skipSys > 0) parts.add("${missingStreak - skipSys} محذوفة")
+                            log("تخطّي $missingStreak رقم قبل #$from (${parts.joinToString("، ")})")
+                            skipSys = 0
+                        }
                         missingStreak = if (o.lastFound >= 0) 0 else missingStreak + (o.next - from).toInt()
                         Prefs.saveProgress(this, pg); current = pg
+                        if (pg.nextId > Prefs.srcLast(this, cfg.source)) Prefs.setSrcLast(this, cfg.source, pg.nextId)
                         updateNotification(pg)
 
                         if (cfg.reportEvery > 0 && pg.copied - lastReportAt >= cfg.reportEvery) {
@@ -351,7 +369,10 @@ class CopyService : Service() {
             try { api.deleteMessage(owner, m.getLong("message_id")) } catch (_: Exception) {}
             return null to m
         }
-        if (isMissing(r)) return null to null
+        if (isMissing(r)) {
+            if (r.description.contains("can't be", true)) skipSys++
+            return null to null
+        }
         log("⚠ #$id: ${r.description}")
         return Out.Done(failed = 1, next = id + 1, lastFound = id) to null
     }
@@ -425,10 +446,52 @@ class CopyService : Service() {
                 }
                 n
             }
-            isMissing(r) -> 0
-            else -> -1
+            isEmptyRange(r) -> 0
+            else -> -1          // أي رد آخر (مثل رسالة نظام داخل النطاق): لا نتخطى، نفحص واحدة واحدة
         }
     } catch (e: IOException) { -1 }
+
+    /** رد يؤكد أن النطاق كله فارغ فعلاً (وليس رفضاً بسبب رسالة نظام) */
+    private fun isEmptyRange(r: ApiResult): Boolean {
+        val d = r.description.lowercase()
+        return r.code == 400 && !d.contains("chat not found") &&
+                (d.contains("no messages") || d.contains("messages to forward not found") ||
+                 d.contains("message to forward not found"))
+    }
+
+    // ---------------- تقدير آخر منشور في المصدر (لحساب المتبقي) ----------------
+
+    /** هل يوجد منشور في 30 رقماً تبدأ من [from]؟ null = غير معروف */
+    private fun hasNear(from: Long): Boolean? {
+        for (k in 0 until 3) {
+            val start = from + k * 10
+            val n = countExisting(start, 10)
+            if (n < 0) return null
+            if (n > 0) return true
+            sleepSec(0.4)
+        }
+        return false
+    }
+
+    private fun estimateLast(startPos: Long, minEnd: Long): Long {
+        var lo = maxOf(startPos, minEnd)
+        var step = 500L
+        var hi = -1L
+        var guard = 0
+        while (guard++ < 22 && !stopRequested) {
+            val h = hasNear(lo + step) ?: return lo
+            if (h) { lo += step; step *= 2 } else { hi = lo + step; break }
+            sleepSec(0.5)
+        }
+        if (hi < 0) return lo
+        while (hi - lo > 40 && !stopRequested) {
+            val mid = (lo + hi) / 2
+            val h = hasNear(mid) ?: break
+            if (h) lo = mid else hi = mid
+            sleepSec(0.5)
+        }
+        return lo + 20
+    }
 
     private fun hasTextEdits() = cfg.replacements.isNotBlank() || cfg.removeLinks ||
             cfg.removeMentions || cfg.signature.isNotBlank()

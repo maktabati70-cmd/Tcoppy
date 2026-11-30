@@ -18,7 +18,7 @@ data class CopyConfig(
     val endId: Long = 0,             // 0 = حتى آخر القناة
     val missingLimit: Int = 300,     // أرقام فارغة متتالية قبل اعتبار المصدر انتهى
     // التوقيت
-    val delaySec: Double = 3.0,      // أقل انتظار
+    val delaySec: Double = 6.0,      // الوقت بين كل منشور
     val delayMaxSec: Double = 0.0,   // غير مستخدم حالياً
     val randomDelay: Boolean = false, // انتظار عشوائي حول المدة المحددة
     val delayUnit: Int = 0,          // وحدة العرض: 0 ثانية، 1 دقيقة، 2 ساعة
@@ -115,7 +115,7 @@ object Prefs {
             ownerId = p.getLong("ownerId", 0),
             startId = p.getLong("startId", d.startId), endId = p.getLong("endId", d.endId),
             missingLimit = p.getInt("missingLimit", d.missingLimit),
-            delaySec = s("delaySec", "3").toDoubleOrNull() ?: 3.0,
+            delaySec = s("delaySec", "6").toDoubleOrNull() ?: 6.0,
             delayMaxSec = s("delayMaxSec", "0").toDoubleOrNull() ?: 0.0,
             randomDelay = p.getBoolean("randomDelay", false),
             delayUnit = p.getInt("delayUnit", 0),
@@ -165,6 +165,23 @@ object Prefs {
         listOf("pg_source", "pg_target", "pg_next", "pg_lastFound", "pg_copied", "pg_skipped",
             "pg_filtered", "pg_failed", "pg_startedAt", "pg_finished").forEach { e.remove(it) }
         e.remove("next_at")
+        e.apply()
+    }
+
+    // ---------- تقدير آخر منشور في المصدر ----------
+    fun srcLast(ctx: Context, src: String): Long {
+        val p = sp(ctx)
+        return if (p.getString("srcLast_for", "") == src) p.getLong("srcLast", 0) else 0
+    }
+    fun srcLastAge(ctx: Context, src: String): Long {
+        val p = sp(ctx)
+        if (p.getString("srcLast_for", "") != src) return Long.MAX_VALUE
+        return System.currentTimeMillis() - p.getLong("srcLast_at", 0)
+    }
+    /** stamp = true عند تقدير جديد كامل (يعيد ضبط عمر التقدير) */
+    fun setSrcLast(ctx: Context, src: String, id: Long, stamp: Boolean = false) {
+        val e = sp(ctx).edit().putLong("srcLast", id).putString("srcLast_for", src)
+        if (stamp) e.putLong("srcLast_at", System.currentTimeMillis())
         e.apply()
     }
 

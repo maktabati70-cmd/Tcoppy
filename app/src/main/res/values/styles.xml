@@ -1,85 +1,218 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#0E1621</color>
-    <color name="card">#17212B</color>
-    <color name="field">#242F3D</color>
+    <!-- الألوان -->
+    <color name="bg">#0B1220</color>
+    <color name="card">#121B2A</color>
+    <color name="field">#18233A</color>
+    <color name="border">#22314A</color>
     <color name="accent">#2AABEE</color>
-    <color name="text">#E9EEF3</color>
-    <color name="muted">#8A9BAD</color>
-    <color name="ok">#4CD964</color>
-    <color name="danger">#E5534B</color>
+    <color name="accentDark">#1D6FE0</color>
+    <color name="accentSoft">#1A2AABEE</color>
+    <color name="text">#E8EEF6</color>
+    <color name="muted">#8496AD</color>
+    <color name="ok">#34C77B</color>
+    <color name="warn">#F5A524</color>
+    <color name="danger">#EF5350</color>
+    <color name="dangerSoft">#1FEF5350</color>
 
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/card</item>
+        <item name="android:statusBarColor">@color/bg</item>
         <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:colorPrimary">@color/card</item>
+        <item name="android:colorControlActivated">@color/accent</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="android:textCursorDrawable">@null</item>
+        <item name="android:alertDialogTheme">@style/Dialog</item>
+    </style>
+
+    <style name="Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+        <item name="android:textColorPrimary">@color/text</item>
         <item name="android:textColor">@color/text</item>
     </style>
 
+    <!-- البطاقات والنصوص -->
     <style name="Card">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:orientation">vertical</item>
         <item name="android:background">@drawable/card_bg</item>
-        <item name="android:padding">14dp</item>
+        <item name="android:padding">16dp</item>
         <item name="android:layout_marginBottom">12dp</item>
     </style>
     <style name="CardTitle">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:textColor">@color/accent</item>
+        <item name="android:textColor">@color/text</item>
         <item name="android:textSize">16sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:layout_marginBottom">4dp</item>
     </style>
     <style name="Label">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textColor">@color/muted</item>
         <item name="android:textSize">13sp</item>
-        <item name="android:layout_marginTop">6dp</item>
-    </style>
-    <style name="Field">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:background">@drawable/field_bg</item>
-        <item name="android:padding">11dp</item>
-        <item name="android:textColor">@color/text</item>
-        <item name="android:textColorHint">@color/muted</item>
-        <item name="android:textSize">14sp</item>
-        <item name="android:layout_marginTop">4dp</item>
-        <item name="android:singleLine">true</item>
-    </style>
-    <style name="FieldMulti" parent="Field">
-        <item name="android:singleLine">false</item>
-        <item name="android:inputType">textMultiLine</item>
-        <item name="android:minLines">3</item>
-        <item name="android:gravity">top|start</item>
+        <item name="android:layout_marginTop">14dp</item>
+        <item name="android:layout_marginBottom">6dp</item>
     </style>
     <style name="Hint">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textColor">@color/muted</item>
         <item name="android:textSize">12sp</item>
-        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:layout_marginTop">6dp</item>
+        <item name="android:lineSpacingExtra">2dp</item>
     </style>
-    <style name="Btn">
-        <item name="android:layout_width">0dp</item>
+    <style name="Divider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">1dp</item>
+        <item name="android:background">@color/border</item>
+        <item name="android:layout_marginTop">14dp</item>
+    </style>
+
+    <!-- الحقول -->
+    <style name="Field">
+        <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">48dp</item>
-        <item name="android:layout_weight">1</item>
-        <item name="android:background">@drawable/btn_accent</item>
-        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:background">@drawable/field_bg</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="android:textColorHint">#56677F</item>
         <item name="android:textSize">14sp</item>
-        <item name="android:textStyle">bold</item>
-        <item name="android:layout_margin">4dp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:gravity">center_vertical|start</item>
+        <item name="android:textAlignment">viewStart</item>
     </style>
-    <style name="Check">
+    <style name="FieldMulti" parent="Field">
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">88dp</item>
+        <item name="android:paddingTop">12dp</item>
+        <item name="android:paddingBottom">12dp</item>
+        <item name="android:singleLine">false</item>
+        <item name="android:inputType">textMultiLine</item>
+        <item name="android:gravity">top|start</item>
+    </style>
+
+    <!-- الأزرار -->
+    <style name="BtnBase">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">50dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:layout_marginStart">4dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+    </style>
+    <style name="BtnPrimary" parent="BtnBase">
+        <item name="android:background">@drawable/btn_primary</item>
+        <item name="android:textColor">#FFFFFF</item>
+    </style>
+    <style name="BtnDanger" parent="BtnBase">
+        <item name="android:background">@drawable/btn_danger</item>
+        <item name="android:textColor">@color/danger</item>
+    </style>
+    <style name="BtnTonal" parent="BtnBase">
+        <item name="android:layout_height">44dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textStyle">normal</item>
+        <item name="android:background">@drawable/btn_tonal</item>
+        <item name="android:textColor">@color/text</item>
+    </style>
+
+    <!-- مفتاح تشغيل/إيقاف -->
+    <style name="Toggle">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:textColor">@color/text</item>
-        <item name="android:buttonTint">@color/accent</item>
-        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:thumbTint">@color/switch_thumb</item>
+        <item name="android:trackTint">@color/switch_track</item>
+        <item name="android:switchPadding">12dp</item>
+    </style>
+
+    <!-- أزرار مقسّمة (Segmented) -->
+    <style name="Seg">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">44dp</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:background">@drawable/seg_bg</item>
+        <item name="android:padding">4dp</item>
+    </style>
+    <style name="SegItem">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:button">@null</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@drawable/seg_item</item>
+        <item name="android:textColor">@color/seg_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- رقائق قابلة للتحديد (أنواع المنشورات) -->
+    <style name="ChipToggle">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">42dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:button">@null</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@drawable/chip_toggle</item>
+        <item name="android:textColor">@color/chip_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:layout_marginStart">3dp</item>
+        <item name="android:layout_marginEnd">3dp</item>
+        <item name="android:layout_marginTop">6dp</item>
+    </style>
+
+    <!-- مربعات الإحصاء -->
+    <style name="Tile">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:background">@drawable/tile_bg</item>
+        <item name="android:paddingTop">10dp</item>
+        <item name="android:paddingBottom">10dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:layout_marginStart">3dp</item>
+        <item name="android:layout_marginEnd">3dp</item>
+    </style>
+    <style name="TileValue">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+    </style>
+    <style name="TileLabel">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/muted</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:layout_marginTop">2dp</item>
+    </style>
+
+    <!-- رأس قسم قابل للطي -->
+    <style name="Expander">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:background">@drawable/card_bg</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:foreground">?android:attr/selectableItemBackground</item>
     </style>
 </resources>

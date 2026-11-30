@@ -3,88 +3,235 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true"
+    android:scrollbars="none"
     android:layoutDirection="rtl">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="14dp">
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="20dp"
+        android:paddingBottom="16dp">
 
-        <TextView
+        <!-- ================= الرأس ================= -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:gravity="center"
-            android:text="ناسخ قنوات تلجرام"
-            android:textColor="@color/text"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+            android:layout_marginBottom="18dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="ناسخ القنوات"
+                    android:textColor="@color/text"
+                    android:textSize="24sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="انسخ منشورات قناتك بتوقيت تختاره"
+                    android:textColor="@color/muted"
+                    android:textSize="13sp" />
+            </LinearLayout>
+            <TextView
+                android:id="@+id/tvVersion"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pill_bg"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:textColor="@color/muted"
+                android:textSize="11sp" />
+        </LinearLayout>
 
-        <!-- ===== الحالة ===== -->
+        <!-- ================= بطاقة الحالة ================= -->
         <LinearLayout style="@style/Card">
-            <TextView
-                android:id="@+id/tvStatus"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textColor="@color/text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-            <ProgressBar
-                android:id="@+id/progress"
-                style="@android:style/Widget.Material.ProgressBar.Horizontal"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:max="1000"
-                android:progressTint="@color/accent" />
-            <TextView
-                android:id="@+id/tvStats"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="3dp"
-                android:textColor="@color/text"
-                android:textSize="14sp" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
-                <Button android:id="@+id/btnStart" style="@style/Btn"
-                    android:background="@drawable/btn_ok" android:text="بدء / استئناف" />
-                <Button android:id="@+id/btnStop" style="@style/Btn"
-                    android:background="@drawable/btn_danger" android:text="إيقاف" />
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/pill_bg"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingBottom="6dp">
+                        <View
+                            android:id="@+id/statusDot"
+                            android:layout_width="8dp"
+                            android:layout_height="8dp"
+                            android:background="@drawable/dot" />
+                        <TextView
+                            android:id="@+id/tvStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/tvPercent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:fontFeatureSettings="tnum"
+                    android:textColor="@color/text"
+                    android:textSize="26sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <com.alshami.tgcopier.GlowBar
+                android:id="@+id/bar"
+                android:layout_width="match_parent"
+                android:layout_height="10dp"
+                android:layout_marginTop="14dp" />
+
+            <TextView
+                android:id="@+id/tvPosition"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:fontFeatureSettings="tnum"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="-3dp"
+                android:layout_marginEnd="-3dp"
+                android:layout_marginTop="14dp"
+                android:orientation="horizontal">
+                <LinearLayout style="@style/Tile">
+                    <TextView android:id="@+id/tvCopied" style="@style/TileValue" android:textColor="@color/ok" />
+                    <TextView style="@style/TileLabel" android:text="تم نسخه" />
+                </LinearLayout>
+                <LinearLayout style="@style/Tile">
+                    <TextView android:id="@+id/tvRemain" style="@style/TileValue" android:textColor="@color/accent" />
+                    <TextView style="@style/TileLabel" android:text="متبقٍ" />
+                </LinearLayout>
+                <LinearLayout style="@style/Tile">
+                    <TextView android:id="@+id/tvSkipped" style="@style/TileValue" />
+                    <TextView style="@style/TileLabel" android:text="تم تخطيه" />
+                </LinearLayout>
+                <LinearLayout style="@style/Tile">
+                    <TextView android:id="@+id/tvFailed" style="@style/TileValue" />
+                    <TextView style="@style/TileLabel" android:text="فشل" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/etaBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/tile_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="الانتهاء المتوقع"
+                    android:textColor="@color/muted"
+                    android:textSize="13sp" />
+                <TextView
+                    android:id="@+id/tvEta"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
+                    android:textColor="@color/text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="-4dp"
+                android:layout_marginEnd="-4dp"
+                android:layout_marginTop="16dp"
+                android:orientation="horizontal">
+                <Button android:id="@+id/btnStart" style="@style/BtnPrimary"
+                    android:layout_weight="2" android:text="بدء النسخ" />
+                <Button android:id="@+id/btnStop" style="@style/BtnDanger" android:text="إيقاف" />
             </LinearLayout>
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="-4dp"
+                android:layout_marginEnd="-4dp"
+                android:layout_marginTop="8dp"
                 android:orientation="horizontal">
-                <Button android:id="@+id/btnSetPos" style="@style/Btn"
-                    android:background="@drawable/btn_gray" android:text="تعديل الموضع" />
-                <Button android:id="@+id/btnReset" style="@style/Btn"
-                    android:background="@drawable/btn_gray" android:text="تصفير التقدم" />
+                <Button android:id="@+id/btnSetPos" style="@style/BtnTonal" android:text="تعديل الموضع" />
+                <Button android:id="@+id/btnReset" style="@style/BtnTonal" android:text="تصفير التقدم" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- ===== الإعداد الأساسي ===== -->
+        <!-- ================= الإعداد الأساسي ================= -->
         <LinearLayout style="@style/Card">
             <TextView style="@style/CardTitle" android:text="الإعداد الأساسي" />
 
             <TextView style="@style/Label" android:text="توكن البوت" />
-            <EditText android:id="@+id/etToken" style="@style/Field"
-                android:hint="123456:ABC-DEF..." android:inputType="textPassword" />
-            <CheckBox android:id="@+id/cbShowToken" style="@style/Check" android:text="إظهار التوكن" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <EditText android:id="@+id/etToken" style="@style/Field"
+                    android:layout_width="0dp" android:layout_weight="1"
+                    android:hint="من BotFather" android:inputType="textPassword" />
+                <CheckBox
+                    android:id="@+id/cbShowToken"
+                    android:layout_width="72dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/chip_toggle"
+                    android:button="@null"
+                    android:gravity="center"
+                    android:text="إظهار"
+                    android:textColor="@color/chip_text"
+                    android:textSize="13sp" />
+            </LinearLayout>
 
-            <TextView style="@style/Label" android:text="القناة الأصلية" />
+            <TextView style="@style/Label" android:text="القناة الأصلية (ننسخ منها)" />
             <EditText android:id="@+id/etSource" style="@style/Field"
-                android:hint="\@channel أو -100xxxxxxxxxx أو رابط" />
+                android:hint="\@channel أو رابط القناة" />
 
-            <TextView style="@style/Label" android:text="القناة الهدف" />
+            <TextView style="@style/Label" android:text="القناة الهدف (ننشر فيها)" />
             <EditText android:id="@+id/etTarget" style="@style/Field"
-                android:hint="\@mychannel أو -100xxxxxxxxxx" />
+                android:hint="\@mychannel" />
 
-            <TextView style="@style/Label" android:text="معرّفك في تلجرام (للتقارير والألبومات والفلاتر)" />
+            <TextView style="@style/Label" android:text="معرّفك في تلجرام" />
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -92,132 +239,178 @@
                 <EditText android:id="@+id/etOwner" style="@style/Field"
                     android:layout_width="0dp" android:layout_weight="1"
                     android:hint="اضغط اكتشاف" android:inputType="numberSigned" />
-                <Button android:id="@+id/btnDetectOwner" style="@style/Btn"
-                    android:layout_weight="0" android:layout_width="wrap_content"
-                    android:paddingStart="14dp" android:paddingEnd="14dp"
+                <Button
+                    android:id="@+id/btnDetectOwner"
+                    style="@style/BtnTonal"
+                    android:layout_width="72dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="0"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="0dp"
                     android:text="اكتشاف" />
             </LinearLayout>
             <TextView style="@style/Hint"
-                android:text="أرسل /start للبوت في تلجرام ثم اضغط اكتشاف." />
+                android:text="أرسل /start للبوت ثم اضغط اكتشاف. يحافظ على الألبومات ويتيح التقارير والفلاتر." />
+
+            <View style="@style/Divider" />
 
             <TextView style="@style/Label" android:text="من أين يبدأ النسخ" />
-            <RadioGroup
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content">
-                <RadioButton android:id="@+id/rbFromFirst" style="@style/Check"
-                    android:checked="true" android:text="من أول منشور في القناة (منذ إنشائها)" />
-                <RadioButton android:id="@+id/rbFromId" style="@style/Check"
-                    android:text="من منشور أحدده" />
+            <RadioGroup style="@style/Seg">
+                <RadioButton android:id="@+id/rbFromFirst" style="@style/SegItem"
+                    android:checked="true" android:text="من أول منشور" />
+                <RadioButton android:id="@+id/rbFromId" style="@style/SegItem"
+                    android:text="من منشور محدد" />
             </RadioGroup>
             <EditText android:id="@+id/etStart" style="@style/Field"
-                android:hint="رقم المنشور أو الصق رابطه" />
+                android:layout_marginTop="8dp"
+                android:hint="رقم المنشور أو الصق رابطه"
+                android:visibility="gone" />
 
-            <TextView style="@style/Label" android:text="التوقف عند منشور رقم (0 = حتى آخر القناة)" />
-            <EditText android:id="@+id/etEnd" style="@style/Field" android:hint="0" />
+            <TextView style="@style/Label" android:text="التوقف عند منشور رقم" />
+            <EditText android:id="@+id/etEnd" style="@style/Field"
+                android:hint="0 = حتى آخر القناة" />
+
+            <View style="@style/Divider" />
 
             <TextView style="@style/Label" android:text="الوقت بين كل منشور والذي يليه" />
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
                 android:orientation="horizontal">
                 <EditText android:id="@+id/etDelay" style="@style/Field"
-                    android:layout_width="0dp" android:layout_weight="1"
-                    android:hint="3" android:inputType="numberDecimal" />
-                <RadioGroup
-                    android:id="@+id/rgUnit"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:orientation="horizontal">
-                    <RadioButton android:id="@+id/rbSec" style="@style/Check"
-                        android:layout_width="wrap_content" android:checked="true" android:text="ثانية" />
-                    <RadioButton android:id="@+id/rbMin" style="@style/Check"
-                        android:layout_width="wrap_content" android:text="دقيقة" />
-                    <RadioButton android:id="@+id/rbHour" style="@style/Check"
-                        android:layout_width="wrap_content" android:text="ساعة" />
+                    android:layout_width="88dp"
+                    android:layout_height="44dp"
+                    android:gravity="center"
+                    android:textAlignment="center"
+                    android:hint="6" android:inputType="numberDecimal" />
+                <RadioGroup style="@style/Seg"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="8dp">
+                    <RadioButton android:id="@+id/rbSec" style="@style/SegItem"
+                        android:checked="true" android:text="ثانية" />
+                    <RadioButton android:id="@+id/rbMin" style="@style/SegItem" android:text="دقيقة" />
+                    <RadioButton android:id="@+id/rbHour" style="@style/SegItem" android:text="ساعة" />
                 </RadioGroup>
             </LinearLayout>
-            <TextView style="@style/Hint"
-                android:text="الألبوم يُحسب منشوراً واحداً. الوقت محفوظ حتى لو أوقفت التطبيق وأعدت تشغيله." />
 
-            <RadioGroup
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp">
-                <RadioButton android:id="@+id/rbCopy" style="@style/Check"
-                    android:checked="true" android:text="نسخ (بدون اسم المصدر)" />
-                <RadioButton android:id="@+id/rbForward" style="@style/Check"
-                    android:text="تحويل (يظهر: محوّلة من)" />
+            <TextView style="@style/Label" android:text="طريقة النشر" />
+            <RadioGroup style="@style/Seg">
+                <RadioButton android:id="@+id/rbCopy" style="@style/SegItem"
+                    android:checked="true" android:text="نسخ بدون المصدر" />
+                <RadioButton android:id="@+id/rbForward" style="@style/SegItem"
+                    android:text="تحويل مع المصدر" />
             </RadioGroup>
 
-            <LinearLayout
+            <Button
+                android:id="@+id/btnTest"
+                style="@style/BtnTonal"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-                <Button android:id="@+id/btnTest" style="@style/Btn" android:text="اختبار الاتصال" />
-            </LinearLayout>
+                android:layout_height="48dp"
+                android:layout_weight="0"
+                android:layout_marginStart="0dp"
+                android:layout_marginEnd="0dp"
+                android:layout_marginTop="18dp"
+                android:text="اختبار الاتصال" />
         </LinearLayout>
 
-        <!-- ===== زر الإعدادات المتقدمة ===== -->
-        <TextView
-            android:id="@+id/btnAdvanced"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:background="@drawable/card_bg"
-            android:gravity="center"
-            android:padding="14dp"
-            android:text="إعدادات متقدمة ▾"
-            android:textColor="@color/accent"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+        <!-- ================= الإعدادات المتقدمة ================= -->
+        <LinearLayout android:id="@+id/btnAdvanced" style="@style/Expander">
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="إعدادات متقدمة"
+                    android:textColor="@color/text"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="التوقيت، تعديل المحتوى، الفلترة، التقارير"
+                    android:textColor="@color/muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+            <ImageView
+                android:id="@+id/ivAdvChevron"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_chevron" />
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/advancedBox"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
             android:orientation="vertical"
             android:visibility="gone">
 
             <!-- التوقيت -->
             <LinearLayout style="@style/Card">
                 <TextView style="@style/CardTitle" android:text="التوقيت" />
-                <CheckBox android:id="@+id/cbRandom" style="@style/Check"
-                    android:text="توقيت عشوائي حول المدة (يبدو النشر طبيعياً)" />
-                <TextView style="@style/Label" android:text="حد يومي للمنشورات (0 = بلا حد)" />
-                <EditText android:id="@+id/etDailyLimit" style="@style/Field"
-                    android:hint="0" android:inputType="number" />
-                <CheckBox android:id="@+id/cbHours" style="@style/Check"
-                    android:text="النسخ فقط بين الساعتين:" />
+                <Switch android:id="@+id/cbRandom" style="@style/Toggle"
+                    android:text="توقيت عشوائي حول المدة" />
+                <Switch android:id="@+id/cbWatch" style="@style/Toggle"
+                    android:text="متابعة المنشورات الجديدة بعد الانتهاء" />
+                <Switch android:id="@+id/cbHours" style="@style/Toggle"
+                    android:text="النشر ضمن ساعات محددة فقط" />
                 <LinearLayout
+                    android:id="@+id/hoursRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal">
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="من الساعة"
+                        android:textColor="@color/muted"
+                        android:textSize="13sp" />
                     <EditText android:id="@+id/etHourFrom" style="@style/Field"
                         android:layout_width="0dp" android:layout_weight="1"
-                        android:layout_marginEnd="6dp" android:hint="من 8" android:inputType="number" />
+                        android:layout_marginStart="8dp" android:layout_marginEnd="12dp"
+                        android:gravity="center" android:textAlignment="center"
+                        android:hint="8" android:inputType="number" />
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="إلى"
+                        android:textColor="@color/muted"
+                        android:textSize="13sp" />
                     <EditText android:id="@+id/etHourTo" style="@style/Field"
                         android:layout_width="0dp" android:layout_weight="1"
-                        android:hint="إلى 23" android:inputType="number" />
+                        android:layout_marginStart="8dp"
+                        android:gravity="center" android:textAlignment="center"
+                        android:hint="23" android:inputType="number" />
                 </LinearLayout>
-                <CheckBox android:id="@+id/cbWatch" style="@style/Check"
-                    android:text="بعد الانتهاء: انسخ المنشورات الجديدة أولاً بأول" />
+                <TextView style="@style/Label" android:text="حد يومي للمنشورات" />
+                <EditText android:id="@+id/etDailyLimit" style="@style/Field"
+                    android:hint="0 = بلا حد" android:inputType="number" />
             </LinearLayout>
 
             <!-- تعديل المحتوى -->
             <LinearLayout style="@style/Card">
                 <TextView style="@style/CardTitle" android:text="تعديل المحتوى" />
-                <TextView style="@style/Label" android:text="استبدال: كل سطر  القديم =&gt; الجديد" />
+                <TextView style="@style/Label" android:text="استبدال نصوص (كل سطر: القديم =&gt; الجديد)" />
                 <EditText android:id="@+id/etReplace" style="@style/FieldMulti"
                     android:hint="\@old =&gt; \@new" />
-                <CheckBox android:id="@+id/cbRemoveLinks" style="@style/Check" android:text="حذف الروابط" />
-                <CheckBox android:id="@+id/cbRemoveMentions" style="@style/Check" android:text="حذف المعرّفات \@" />
-                <CheckBox android:id="@+id/cbRemoveButtons" style="@style/Check" android:text="حذف الأزرار" />
+                <TextView style="@style/Hint"
+                    android:text="سطر بدون =&gt; يعني حذف النص. التنسيق يبقى كما هو." />
+                <Switch android:id="@+id/cbRemoveLinks" style="@style/Toggle" android:layout_marginTop="6dp"
+                    android:text="حذف الروابط" />
+                <Switch android:id="@+id/cbRemoveMentions" style="@style/Toggle"
+                    android:text="حذف المعرّفات" />
+                <Switch android:id="@+id/cbRemoveButtons" style="@style/Toggle"
+                    android:text="حذف الأزرار أسفل المنشورات" />
                 <TextView style="@style/Label" android:text="توقيع أسفل كل منشور" />
                 <EditText android:id="@+id/etSignature" style="@style/FieldMulti"
-                    android:minLines="2" android:hint="تابعونا: \@my_channel" />
+                    android:minHeight="64dp" android:hint="تابعونا: \@my_channel" />
             </LinearLayout>
 
             <!-- الفلترة -->
@@ -226,102 +419,165 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="-3dp"
+                    android:layout_marginEnd="-3dp"
+                    android:layout_marginTop="6dp"
                     android:orientation="horizontal">
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-                        <CheckBox android:id="@+id/cbTypeText" style="@style/Check" android:checked="true" android:text="نصوص" />
-                        <CheckBox android:id="@+id/cbTypePhoto" style="@style/Check" android:checked="true" android:text="صور" />
-                        <CheckBox android:id="@+id/cbTypeVideo" style="@style/Check" android:checked="true" android:text="فيديو" />
-                    </LinearLayout>
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-                        <CheckBox android:id="@+id/cbTypeFile" style="@style/Check" android:checked="true" android:text="ملفات" />
-                        <CheckBox android:id="@+id/cbTypeAudio" style="@style/Check" android:checked="true" android:text="صوتيات" />
-                        <CheckBox android:id="@+id/cbTypeOther" style="@style/Check" android:checked="true" android:text="أخرى" />
-                    </LinearLayout>
+                    <CheckBox android:id="@+id/cbTypeText" style="@style/ChipToggle" android:checked="true" android:text="نصوص" />
+                    <CheckBox android:id="@+id/cbTypePhoto" style="@style/ChipToggle" android:checked="true" android:text="صور" />
+                    <CheckBox android:id="@+id/cbTypeVideo" style="@style/ChipToggle" android:checked="true" android:text="فيديو" />
                 </LinearLayout>
-                <TextView style="@style/Label" android:text="تخطَّ المنشورات التي تحتوي هذه الكلمات" />
-                <EditText android:id="@+id/etExclude" style="@style/FieldMulti"
-                    android:minLines="2" android:hint="إعلان، ممول" />
-            </LinearLayout>
-
-            <!-- أخرى -->
-            <LinearLayout style="@style/Card">
-                <CheckBox android:id="@+id/cbReport" style="@style/Check" android:checked="true"
-                    android:text="أرسل لي تقريراً على تلجرام عند الانتهاء أو الخطأ" />
-                <TextView style="@style/Hint"
-                    android:text="أثناء النسخ يمكنك إرسال /status أو /stop للبوت." />
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginStart="-3dp"
+                    android:layout_marginEnd="-3dp"
                     android:orientation="horizontal">
-                    <Button android:id="@+id/btnBattery" style="@style/Btn"
-                        android:background="@drawable/btn_gray" android:text="استثناء من توفير البطارية" />
+                    <CheckBox android:id="@+id/cbTypeFile" style="@style/ChipToggle" android:checked="true" android:text="ملفات" />
+                    <CheckBox android:id="@+id/cbTypeAudio" style="@style/ChipToggle" android:checked="true" android:text="صوتيات" />
+                    <CheckBox android:id="@+id/cbTypeOther" style="@style/ChipToggle" android:checked="true" android:text="أخرى" />
                 </LinearLayout>
+                <TextView style="@style/Label" android:text="تخطَّ المنشورات التي تحتوي هذه الكلمات" />
+                <EditText android:id="@+id/etExclude" style="@style/FieldMulti"
+                    android:minHeight="64dp" android:hint="إعلان، ممول" />
+            </LinearLayout>
+
+            <!-- التقارير -->
+            <LinearLayout style="@style/Card">
+                <TextView style="@style/CardTitle" android:text="التقارير والتشغيل" />
+                <Switch android:id="@+id/cbReport" style="@style/Toggle" android:checked="true"
+                    android:text="تقرير على تلجرام عند الانتهاء أو الخطأ" />
+                <TextView style="@style/Hint" android:layout_marginTop="0dp"
+                    android:text="أثناء النسخ أرسل للبوت /status لمعرفة الحالة أو /stop للإيقاف." />
+                <Button
+                    android:id="@+id/btnBattery"
+                    style="@style/BtnTonal"
+                    android:layout_width="match_parent"
+                    android:layout_weight="0"
+                    android:layout_marginStart="0dp"
+                    android:layout_marginEnd="0dp"
+                    android:layout_marginTop="14dp"
+                    android:text="استثناء التطبيق من توفير البطارية" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- ===== السجل ===== -->
-        <LinearLayout style="@style/Card">
+        <!-- ================= السجل (قائمة منسدلة) ================= -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical">
             <LinearLayout
+                android:id="@+id/btnLog"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
-                <TextView
+                android:minHeight="56dp"
+                android:background="?android:attr/selectableItemBackground"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+                <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="السجل"
-                    android:textColor="@color/accent"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:orientation="vertical">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="السجل"
+                        android:textColor="@color/text"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/tvLogLast"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/muted"
+                        android:textSize="12sp" />
+                </LinearLayout>
+                <ImageView
+                    android:id="@+id/ivLogChevron"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="8dp"
+                    android:src="@drawable/ic_chevron" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/logBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="12dp"
+                android:visibility="gone">
+                <ScrollView
+                    android:id="@+id/logScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="240dp"
+                    android:background="@drawable/log_bg"
+                    android:fadeScrollbars="false"
+                    android:nestedScrollingEnabled="true"
+                    android:scrollbarSize="3dp"
+                    android:scrollbarThumbVertical="@color/border">
+                    <TextView
+                        android:id="@+id/tvLog"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:lineSpacingExtra="4dp"
+                        android:padding="12dp"
+                        android:textColor="#B9C6D8"
+                        android:textIsSelectable="true"
+                        android:textSize="11.5sp" />
+                </ScrollView>
                 <TextView
                     android:id="@+id/btnClearLog"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:padding="4dp"
-                    android:text="مسح"
-                    android:textColor="@color/muted" />
+                    android:layout_height="36dp"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="6dp"
+                    android:background="?android:attr/selectableItemBackground"
+                    android:gravity="center"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:text="مسح السجل"
+                    android:textColor="@color/muted"
+                    android:textSize="13sp" />
             </LinearLayout>
-            <TextView
-                android:id="@+id/tvLog"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:background="@drawable/field_bg"
-                android:fontFamily="monospace"
-                android:minHeight="120dp"
-                android:padding="10dp"
-                android:textColor="@color/text"
-                android:textIsSelectable="true"
-                android:textSize="12sp" />
         </LinearLayout>
 
+        <!-- ================= التذييل ================= -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="24dp"
             android:gravity="center"
-            android:text="تطوير أبو عبدالله الشامي"
+            android:text="تطوير مـطـيـع"
             android:textColor="@color/muted"
             android:textSize="13sp" />
         <TextView
             android:id="@+id/btnDev"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="20dp"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/chip_bg"
             android:gravity="center"
-            android:padding="6dp"
-            android:text="تواصل مع المطور"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="تواصل مع المطور  ·  \@Nacher_Kh_bot"
             android:textColor="@color/accent"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
 </ScrollView>

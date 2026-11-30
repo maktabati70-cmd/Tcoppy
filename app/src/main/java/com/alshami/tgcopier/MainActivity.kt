@@ -1,10 +1,13 @@
 package com.alshami.tgcopier
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,37 +18,53 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ProgressBar
+import android.widget.ImageView
 import android.widget.RadioButton
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.roundToLong
 
 class MainActivity : Activity() {
 
     private val et = HashMap<String, EditText>()
-    private val cb = HashMap<String, CheckBox>()
+    private val cb = HashMap<String, CompoundButton>()
     private lateinit var rbForward: RadioButton
     private lateinit var rbCopy: RadioButton
     private lateinit var rbUnits: List<RadioButton>
     private lateinit var rbFromFirst: RadioButton
     private lateinit var rbFromId: RadioButton
+
     private lateinit var tvStatus: TextView
-    private lateinit var tvStats: TextView
-    private lateinit var tvLog: TextView
-    private lateinit var progress: ProgressBar
+    private lateinit var statusDot: View
+    private lateinit var tvPercent: TextView
+    private lateinit var tvPosition: TextView
+    private lateinit var tvCopied: TextView
+    private lateinit var tvRemain: TextView
+    private lateinit var tvSkipped: TextView
+    private lateinit var tvFailed: TextView
+    private lateinit var tvEta: TextView
+    private lateinit var bar: GlowBar
     private lateinit var btnStart: Button
     private lateinit var btnStop: Button
+    private lateinit var tvLog: TextView
+    private lateinit var tvLogLast: TextView
+    private lateinit var logBox: View
 
     private val ui = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() { refresh(); ui.postDelayed(this, 1000) }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -70,29 +89,47 @@ class MainActivity : Activity() {
         rbUnits = listOf(findViewById(R.id.rbSec), findViewById(R.id.rbMin), findViewById(R.id.rbHour))
         rbFromFirst = findViewById(R.id.rbFromFirst)
         rbFromId = findViewById(R.id.rbFromId)
-        rbFromFirst.setOnCheckedChangeListener { _, _ -> updateStartField() }
+
         tvStatus = findViewById(R.id.tvStatus)
-        tvStats = findViewById(R.id.tvStats)
-        tvLog = findViewById(R.id.tvLog)
-        progress = findViewById(R.id.progress)
+        statusDot = findViewById(R.id.statusDot)
+        tvPercent = findViewById(R.id.tvPercent)
+        tvPosition = findViewById(R.id.tvPosition)
+        tvCopied = findViewById(R.id.tvCopied)
+        tvRemain = findViewById(R.id.tvRemain)
+        tvSkipped = findViewById(R.id.tvSkipped)
+        tvFailed = findViewById(R.id.tvFailed)
+        tvEta = findViewById(R.id.tvEta)
+        bar = findViewById(R.id.bar)
         btnStart = findViewById(R.id.btnStart)
         btnStop = findViewById(R.id.btnStop)
+        tvLog = findViewById(R.id.tvLog)
+        tvLogLast = findViewById(R.id.tvLogLast)
+        logBox = findViewById(R.id.logBox)
+
+        try {
+            findViewById<TextView>(R.id.tvVersion).text =
+                "v" + packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (_: Exception) {}
 
         fillForm(Prefs.loadConfig(this))
 
-        findViewById<CheckBox>(R.id.cbShowToken).setOnCheckedChangeListener { _, show ->
+        // إظهار/إخفاء التوكن
+        findViewById<CompoundButton>(R.id.cbShowToken).setOnCheckedChangeListener { _, show ->
             val t = et["token"]!!
             t.inputType = InputType.TYPE_CLASS_TEXT or
                     if (show) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
             t.setSelection(t.text.length)
         }
+        rbFromFirst.setOnCheckedChangeListener { _, _ -> updateStartField() }
+        cb["hours"]!!.setOnCheckedChangeListener { _, _ -> updateHoursRow() }
 
-        val box = findViewById<LinearLayout>(R.id.advancedBox)
-        val btnAdv = findViewById<TextView>(R.id.btnAdvanced)
-        btnAdv.setOnClickListener {
-            val show = box.visibility != View.VISIBLE
-            box.visibility = if (show) View.VISIBLE else View.GONE
-            btnAdv.text = if (show) "إعدادات متقدمة ▴" else "إعدادات متقدمة ▾"
+        // الأقسام القابلة للطي
+        setupExpander(R.id.btnAdvanced, R.id.advancedBox, R.id.ivAdvChevron, null)
+        setupExpander(R.id.btnLog, R.id.logBox, R.id.ivLogChevron) { refresh() }
+
+        // السجل يمرَّر داخل الصفحة دون أن تتحرك الصفحة معه
+        findViewById<ScrollView>(R.id.logScroll).setOnTouchListener { v, _ ->
+            v.parent.requestDisallowInterceptTouchEvent(true); false
         }
 
         btnStart.setOnClickListener { onStartClicked() }
@@ -103,7 +140,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnBattery).setOnClickListener { askBatteryExemption() }
         findViewById<Button>(R.id.btnDetectOwner).setOnClickListener { detectOwner() }
         findViewById<TextView>(R.id.btnClearLog).setOnClickListener { CopyService.clearLog(); refresh() }
-        findViewById<TextView>(R.id.btnDev).setOnClickListener { openUrl("https://wa.me/963968744241") }
+        findViewById<TextView>(R.id.btnDev).setOnClickListener { openUrl("https://t.me/Nacher_Kh_bot") }
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -113,6 +150,29 @@ class MainActivity : Activity() {
 
     override fun onResume() { super.onResume(); ui.post(ticker) }
     override fun onPause() { super.onPause(); ui.removeCallbacks(ticker); if (!CopyService.running) saveForm() }
+
+    private fun setupExpander(headerId: Int, boxId: Int, chevronId: Int, onOpen: (() -> Unit)?) {
+        val box = findViewById<View>(boxId)
+        val chev = findViewById<ImageView>(chevronId)
+        findViewById<View>(headerId).setOnClickListener {
+            val open = box.visibility != View.VISIBLE
+            if (open) {
+                box.alpha = 0f
+                box.visibility = View.VISIBLE
+                box.animate().alpha(1f).setDuration(180).start()
+                onOpen?.invoke()
+            } else box.visibility = View.GONE
+            chev.animate().rotation(if (open) 180f else 0f).setDuration(180).start()
+        }
+    }
+
+    private fun updateStartField() {
+        et["start"]!!.visibility = if (rbFromId.isChecked) View.VISIBLE else View.GONE
+    }
+
+    private fun updateHoursRow() {
+        findViewById<View>(R.id.hoursRow).visibility = if (cb["hours"]!!.isChecked) View.VISIBLE else View.GONE
+    }
 
     // ---------------- النموذج ----------------
 
@@ -124,13 +184,14 @@ class MainActivity : Activity() {
     private fun fillForm(c: CopyConfig) {
         set("token", c.token); set("source", c.source); set("target", c.target)
         set("owner", if (c.ownerId != 0L) c.ownerId.toString() else "")
-        set("start", if (c.startId > 1) c.startId.toString() else ""); set("end", c.endId.toString())
+        set("start", if (c.startId > 1) c.startId.toString() else "")
+        set("end", if (c.endId > 0) c.endId.toString() else "")
         rbFromFirst.isChecked = c.startId <= 1
         rbFromId.isChecked = c.startId > 1
-        updateStartField()
         val unit = c.delayUnit.coerceIn(0, 2)
-        set("delay", trimNum(c.delaySec / unitMult(unit))); set("daily", c.dailyLimit.toString())
+        set("delay", trimNum(c.delaySec / unitMult(unit)))
         rbUnits[unit].isChecked = true
+        set("daily", if (c.dailyLimit > 0) c.dailyLimit.toString() else "")
         set("hFrom", c.hourFrom.toString()); set("hTo", c.hourTo.toString())
         set("replace", c.replacements); set("sig", c.signature); set("exc", c.excludeWords)
         rbForward.isChecked = c.forward; rbCopy.isChecked = !c.forward
@@ -147,12 +208,8 @@ class MainActivity : Activity() {
         cb["tAudio"]!!.isChecked = c.typeAudio
         cb["tOther"]!!.isChecked = c.typeOther
         cb["report"]!!.isChecked = c.reportOn
-    }
-
-    private fun updateStartField() {
-        val e = et["start"]!!
-        e.isEnabled = rbFromId.isChecked
-        e.alpha = if (rbFromId.isChecked) 1f else 0.4f
+        updateStartField()
+        updateHoursRow()
     }
 
     private fun unitMult(u: Int) = when (u) { 1 -> 60.0; 2 -> 3600.0; else -> 1.0 }
@@ -166,7 +223,7 @@ class MainActivity : Activity() {
         ownerId = txt("owner").trim().toLongOrNull() ?: 0L,
         startId = if (rbFromFirst.isChecked) 1L else Prefs.parseMessageId(txt("start"), 1).coerceAtLeast(1),
         endId = Prefs.parseMessageId(txt("end"), 0).coerceAtLeast(0),
-        delaySec = ((txt("delay").trim().replace(',', '.').toDoubleOrNull() ?: 3.0) * unitMult(selectedUnit()))
+        delaySec = ((txt("delay").trim().replace(',', '.').toDoubleOrNull() ?: 6.0) * unitMult(selectedUnit()))
             .coerceIn(0.0, 7 * 86400.0),
         delayUnit = selectedUnit(),
         randomDelay = chk("random"),
@@ -185,7 +242,6 @@ class MainActivity : Activity() {
         typeFile = chk("tFile"), typeAudio = chk("tAudio"), typeOther = chk("tOther"),
         excludeWords = txt("exc"),
         reportOn = chk("report")
-        // باقي الإعدادات بقيم ثابتة مناسبة: دفعة 1، صامت، نهاية القناة بعد 50 رقماً فارغاً
     )
 
     private fun saveForm(): CopyConfig = readForm().also { Prefs.saveConfig(this, it) }
@@ -254,14 +310,25 @@ class MainActivity : Activity() {
         if (CopyService.running) { toast("أوقف النسخ أولاً"); return }
         val c = saveForm()
         val pg = Prefs.loadProgress(this)
+        val dp = resources.displayMetrics.density
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT
             setText((pg?.nextId ?: c.startId).toString())
-            hint = "رقم الرسالة أو رابطها"
+            hint = "رقم المنشور أو رابطه"
+            setBackgroundResource(R.drawable.field_bg)
+            setTextColor(Color.parseColor("#E8EEF6"))
+            setHintTextColor(Color.parseColor("#56677F"))
+            setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+            minHeight = (48 * dp).toInt()
+            isSingleLine = true
+        }
+        val wrap = android.widget.FrameLayout(this).apply {
+            setPadding((22 * dp).toInt(), (8 * dp).toInt(), (22 * dp).toInt(), 0)
+            addView(input)
         }
         AlertDialog.Builder(this)
-            .setTitle("المتابعة من الرسالة رقم")
-            .setView(input)
+            .setTitle("المتابعة من المنشور رقم")
+            .setView(wrap)
             .setPositiveButton("حفظ") { _, _ ->
                 val id = Prefs.parseMessageId(input.text.toString(), -1)
                 if (id < 1) { toast("رقم غير صالح"); return@setPositiveButton }
@@ -315,6 +382,8 @@ class MainActivity : Activity() {
                         } else if (d.contains("no messages") || (d.contains("not found") && !d.contains("chat not found"))) {
                             out.append("   ⚠ لا منشورات بين #${c.startId} و#${c.startId + 99} (محذوفة أو رسائل نظام).\n" +
                                        "   الوصول يعمل، والتطبيق سيتخطاها تلقائياً.\n")
+                        } else if (d.contains("can't be")) {
+                            out.append("   ✅ الوصول يعمل (بداية النطاق فيها رسائل نظام تُتخطّى تلقائياً)\n")
                         } else {
                             out.append("   ❌ لا يستطيع القراءة: ${f.description}\n")
                         }
@@ -426,56 +495,125 @@ class MainActivity : Activity() {
 
     // ---------------- تحديث الواجهة ----------------
 
+    private val emojiPrefix = Regex("^[^\\p{L}\\p{N}#]+")
+    private val clockFmt = SimpleDateFormat("h:mm", Locale.US)
+    private fun clock(t: Long): String {
+        val d = Date(t)
+        val ampm = if (SimpleDateFormat("a", Locale.US).format(d) == "AM") "ص" else "م"
+        return "الساعة ${clockFmt.format(d)} $ampm"
+    }
+
+    private fun setDot(color: String) {
+        val d = statusDot.background.mutate() as? GradientDrawable ?: return
+        d.setColor(Color.parseColor(color))
+    }
+
     private fun refresh() {
         val c = Prefs.loadConfig(this)
         val pg = Prefs.loadProgress(this)
         val running = CopyService.running
+        val raw = CopyService.status
 
+        // ---- الحالة ----
+        val waiting = raw.startsWith("⏳") || raw.startsWith("🌙") || raw.startsWith("📅")
+        val error = raw.startsWith("❌")
+        val clean = raw.replace(emojiPrefix, "").trim()
         tvStatus.text = when {
-            running -> "🟢 " + CopyService.status
-            pg == null -> "لم يبدأ النسخ بعد"
-            CopyService.status == "متوقف" -> "متوقف عند الرسالة ${pg.nextId}"
-            else -> CopyService.status
+            running -> clean
+            error -> clean
+            pg == null -> "جاهز للبدء"
+            pg.finished -> "اكتمل النسخ"
+            else -> "متوقف عند المنشور ${pg.nextId}"
         }
-        btnStart.isEnabled = !running; btnStart.alpha = if (running) 0.5f else 1f
-        btnStop.isEnabled = running; btnStop.alpha = if (running) 1f else 0.5f
+        setDot(when {
+            error -> "#EF5350"
+            running && waiting -> "#F5A524"
+            running -> "#34C77B"
+            pg?.finished == true -> "#2AABEE"
+            else -> "#8496AD"
+        })
+        btnStart.isEnabled = !running
+        btnStart.text = if (pg != null && !pg.finished && pg.source == c.source && pg.target == c.target) "متابعة النسخ" else "بدء النسخ"
+        btnStop.isEnabled = running
+        btnStop.alpha = if (running) 1f else 0.45f
 
-        if (pg == null) {
-            tvStats.text = "نُسخ: 0"
-            progress.isIndeterminate = false
-            progress.progress = 0
+        // ---- الأرقام ----
+        if (pg == null || pg.source != c.source) {
+            tvPercent.text = ""
+            tvPosition.text = if (c.source.isEmpty()) "أدخل القناتين ثم اضغط بدء النسخ" else "لم يبدأ النسخ بعد"
+            tvCopied.text = "0"; tvSkipped.text = "0"; tvFailed.text = "0"; tvRemain.text = "—"
+            tvEta.text = "—"
+            bar.indeterminate = false; bar.active = false; bar.setProgress(0f)
         } else {
-            val sb = StringBuilder()
-            sb.append("وصل إلى الرسالة: ${pg.nextId - 1}\n")
-            sb.append("نُسخ: ${pg.copied}   •   تخطّي: ${pg.filtered + pg.skipped}   •   فشل: ${pg.failed}")
-            if (c.dailyLimit > 0) sb.append("\nاليوم: ${Prefs.todayCount(this)} / ${c.dailyLimit}")
-            if (c.endId > 0 && pg.source == c.source) {
-                val total = (c.endId - c.startId + 1).coerceAtLeast(1)
-                val done = (pg.nextId - c.startId).coerceIn(0, total)
-                progress.isIndeterminate = false
-                progress.progress = (done * 1000 / total).toInt()
-                sb.append("\nالإنجاز: ${"%.1f".format(done * 100.0 / total)}%")
-                val sessionDone = pg.nextId - CopyService.sessionStartId
-                if (running && sessionDone > 0 && CopyService.sessionStartMs > 0) {
-                    val elapsed = (System.currentTimeMillis() - CopyService.sessionStartMs) / 1000.0
-                    val rate = sessionDone / elapsed.coerceAtLeast(1.0)
-                    if (rate > 0) sb.append("   •   المتبقي: ${formatDuration(((total - done) / rate).toLong())}")
-                }
+            val last = if (c.endId > 0) c.endId else Prefs.srcLast(this, c.source)
+            val base = c.startId
+            tvCopied.text = fmtNum(pg.copied)
+            tvSkipped.text = fmtNum(pg.filtered + pg.skipped)
+            tvFailed.text = fmtNum(pg.failed)
+
+            if (last > 0 && last >= base) {
+                val total = (last - base + 1).toDouble()
+                val doneIds = (pg.nextId - base).coerceIn(0, last - base + 1)
+                val frac = if (pg.finished && c.endId == 0L) 1.0 else doneIds / total
+                tvPercent.text = "${(frac * 100).toInt()}%"
+                bar.indeterminate = false
+                bar.setProgress(frac.toFloat())
+                tvPosition.text = "المنشور #${pg.nextId - 1} من " + (if (c.endId > 0) "#$last" else "نحو #$last")
+
+                // كثافة المنشورات الفعلية بين الأرقام (لاستبعاد المحذوف من التقدير)
+                val found = pg.copied + pg.filtered + pg.failed
+                val density = if (doneIds >= 30 && found > 0) found.toDouble() / doneIds else 1.0
+                val remain = if (pg.finished) 0L else ((last - pg.nextId + 1).coerceAtLeast(0) * density).roundToLong()
+                tvRemain.text = if (c.endId > 0) fmtNum(remain) else "~" + fmtNum(remain)
+                tvEta.text = etaText(c, remain)
             } else {
-                progress.isIndeterminate = running
-                if (!running) progress.progress = if (pg.finished) 1000 else 0
+                tvPercent.text = ""
+                bar.indeterminate = running
+                if (!running) bar.setProgress(if (pg.finished) 1f else 0f)
+                tvPosition.text = "المنشور الحالي #${pg.nextId - 1}"
+                tvRemain.text = "—"
+                tvEta.text = if (c.ownerId == 0L) "أدخل معرّفك أو حدّد نقطة التوقف" else "يُحسب بعد البدء"
             }
-            tvStats.text = sb.toString()
+            bar.active = running && !waiting
         }
-        tvLog.text = CopyService.logText().ifEmpty { "لا يوجد سجل بعد" }
+
+        // ---- السجل ----
+        val log = CopyService.logText()
+        tvLogLast.text = if (log.isEmpty()) "لا توجد أحداث بعد" else log.substringBefore('\n')
+        if (logBox.visibility == View.VISIBLE) {
+            val t = log.ifEmpty { "لا توجد أحداث بعد" }
+            if (tvLog.text.toString() != t) tvLog.text = t
+        }
     }
 
+    /** الوقت المتوقع للانتهاء بناءً على السرعة الفعلية أو المدة المحددة */
+    private fun etaText(c: CopyConfig, remain: Long): String {
+        if (remain <= 0) return "اكتمل"
+        val sessionPosts = (Prefs.loadProgress(this)?.copied ?: 0) - CopyService.sessionStartCopied
+        val elapsed = (System.currentTimeMillis() - CopyService.sessionStartMs) / 1000.0
+        val perPost = if (CopyService.running && sessionPosts >= 3) elapsed / sessionPosts
+                      else c.delaySec + if (c.ownerId != 0L) 2.0 else 1.0
+        if (c.dailyLimit > 0) {
+            val todayLeft = (c.dailyLimit - Prefs.todayCount(this)).coerceAtLeast(0)
+            if (remain > todayLeft) {
+                val days = ceil((remain - todayLeft).toDouble() / c.dailyLimit).toInt()
+                return "نحو ${days + 1} يوم (حد يومي)"
+            }
+        }
+        val sec = (remain * perPost).roundToLong()
+        val at = clock(System.currentTimeMillis() + sec * 1000)
+        return if (sec < 20 * 3600) "بعد ${formatDuration(sec)} · $at" else "بعد ${formatDuration(sec)}"
+    }
+
+    private fun fmtNum(n: Long) = String.format(Locale.US, "%,d", n)
+
     private fun formatDuration(sec: Long): String {
-        val h = sec / 3600; val m = (sec % 3600) / 60; val s = sec % 60
+        val d = sec / 86400; val h = (sec % 86400) / 3600; val m = (sec % 3600) / 60
         return when {
+            d > 0 -> "$d يوم ${h} س"
             h > 0 -> "$h س $m د"
-            m > 0 -> "$m د $s ث"
-            else -> "$s ث"
+            m > 0 -> "$m د"
+            else -> "أقل من دقيقة"
         }
     }
 
