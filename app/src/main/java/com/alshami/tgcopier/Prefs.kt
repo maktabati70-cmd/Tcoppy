@@ -165,8 +165,7 @@ object Prefs {
         listOf("pg_source", "pg_target", "pg_next", "pg_lastFound", "pg_copied", "pg_skipped",
             "pg_filtered", "pg_failed", "pg_startedAt", "pg_finished").forEach { e.remove(it) }
         e.remove("next_at")
-        listOf("scan_for", "scan_total", "scan_exact", "scan_base",
-            "srcLast", "srcLast_for", "srcLast_at").forEach { e.remove(it) }
+        e.putLong("scan_base", 0)
         e.apply()
     }
 
@@ -188,17 +187,27 @@ object Prefs {
     }
 
     // ---------- نتيجة فحص المصدر ----------
-    class Scan(val total: Long, val exact: Boolean, val baseDone: Long)
+    class Scan(val total: Long, val exact: Boolean, val baseDone: Long, val first: Long, val last: Long)
 
-    fun setScan(ctx: Context, src: String, total: Long, exact: Boolean, baseDone: Long) {
+    fun setScan(ctx: Context, src: String, total: Long, exact: Boolean, baseDone: Long, first: Long, last: Long) {
         sp(ctx).edit().putString("scan_for", src).putLong("scan_total", total)
-            .putBoolean("scan_exact", exact).putLong("scan_base", baseDone).apply()
+            .putBoolean("scan_exact", exact).putLong("scan_base", baseDone)
+            .putLong("scan_first", first).putLong("scan_last", last).apply()
+    }
+
+    fun scanFirst(ctx: Context, src: String): Long = scan(ctx, src)?.first ?: 0L
+
+    fun clearScan(ctx: Context) {
+        val e = sp(ctx).edit()
+        listOf("scan_for", "scan_total", "scan_exact", "scan_base", "scan_first", "scan_last").forEach { e.remove(it) }
+        e.apply()
     }
 
     fun scan(ctx: Context, src: String): Scan? {
         val p = sp(ctx)
         if (p.getString("scan_for", "") != src || !p.contains("scan_total")) return null
-        return Scan(p.getLong("scan_total", 0), p.getBoolean("scan_exact", false), p.getLong("scan_base", 0))
+        return Scan(p.getLong("scan_total", 0), p.getBoolean("scan_exact", false), p.getLong("scan_base", 0),
+            p.getLong("scan_first", 0), p.getLong("scan_last", 0))
     }
 
     // ---------- موعد المنشور التالي ----------

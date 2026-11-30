@@ -175,12 +175,25 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <Button
+                android:id="@+id/btnScan"
+                style="@style/BtnTonal"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_weight="0"
+                android:layout_marginStart="0dp"
+                android:layout_marginEnd="0dp"
+                android:layout_marginTop="16dp"
+                android:textColor="@color/accent"
+                android:textStyle="bold"
+                android:text="فحص القناة: كم منشور حقيقي فيها؟" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="-4dp"
                 android:layout_marginEnd="-4dp"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="8dp"
                 android:orientation="horizontal">
                 <Button android:id="@+id/btnStart" style="@style/BtnPrimary"
                     android:layout_weight="2" android:text="بدء النسخ" />

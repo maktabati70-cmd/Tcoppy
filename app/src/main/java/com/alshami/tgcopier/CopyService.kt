@@ -33,6 +33,7 @@ class CopyService : Service() {
         const val ACTION_START = "start"
         const val ACTION_STOP = "stop"
         const val ACTION_DELETE = "delete"
+        const val ACTION_SCAN = "scan"
         private const val CHANNEL_ID = "copy_progress"
         private const val NOTIF_ID = 7001
         private const val MAX_LOG = 300
@@ -73,6 +74,19 @@ class CopyService : Service() {
             private set
         @Volatile var delTotal = 0L
             private set
+
+        @Volatile var scanning = false
+            private set
+        @Volatile var scanDone = 0L
+            private set
+        @Volatile var scanTotal = 0L
+            private set
+        @Volatile var scanFound = 0L
+            private set
+
+        fun startScan(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, CopyService::class.java).setAction(ACTION_SCAN))
+        }
 
         /** spec: أرقام/روابط/نطاقات، أو all = كل محتوى القناة */
         fun startDelete(ctx: Context, chat: String, spec: String, all: Boolean, resetProgress: Boolean) {
@@ -139,14 +153,20 @@ class CopyService : Service() {
                 stopRequested = true
                 if (worker?.isAlive != true) finishService()
             }
+            ACTION_SCAN -> if (!running) {
+                stopRequested = false
+                running = true
+                acquireWakeLock()
+                worker = Thread({ runScan() }, "scan-worker").also { it.start() }
+            }
             ACTION_DELETE -> if (!running) {
                 stopRequested = false
                 running = true
                 acquireWakeLock()
-                val chat = intent.getStringExtra("chat") ?: ""
-                val spec = intent.getStringExtra("spec") ?: ""
-                val all = intent.getBooleanExtra("all", false)
-                val reset = intent.getBooleanExtra("reset", false)
+                val chat = intent?.getStringExtra("chat") ?: ""
+                val spec = intent?.getStringExtra("spec") ?: ""
+                val all = intent?.getBooleanExtra("all", false) ?: false
+                val reset = intent?.getBooleanExtra("reset", false) ?: false
                 worker = Thread({ runDelete(chat, spec, all, reset) }, "delete-worker").also { it.start() }
             }
             else -> if (!running) {
@@ -210,20 +230,12 @@ class CopyService : Service() {
             val minEnd = (sc.result as? JSONObject)?.optJSONObject("pinned_message")?.optLong("message_id") ?: 0L
             if (cfg.commandsOn && owner.isNotEmpty()) startPoller()
 
-            // ---------- فحص سريع للمصدر: أول منشور، آخر منشور، وعدد المنشورات الفعلي ----------
-            if (cfg.needsInspect) {
-                val sr = scanSource(pg.nextId, minEnd)
-                if (sr != null) {
-                    if (sr.first > pg.nextId) {
-                        log("تم تحديد أول منشور في القناة")
-                        pg = pg.copy(skipped = pg.skipped + (sr.first - pg.nextId), nextId = sr.first)
-                        Prefs.saveProgress(this, pg); current = pg
-                    }
-                    Prefs.setSrcLast(this, cfg.source, sr.last, stamp = true)
-                    Prefs.setScan(this, cfg.source, sr.total, sr.exact,
-                        baseDone = pg.copied + pg.filtered + pg.failed)
-                    log("نتيجة الفحص: ${if (sr.exact) "" else "نحو "}${sr.total} منشور للنسخ")
-                } else log("لم يُعثر على منشورات للنسخ")
+            // إن سبق فحص القناة نعرف أول منشور فنبدأ منه مباشرة
+            val known = Prefs.scanFirst(this, cfg.source)
+            if (known > pg.nextId && pg.copied + pg.filtered + pg.failed == 0L) {
+                pg = pg.copy(skipped = pg.skipped + (known - pg.nextId), nextId = known)
+                Prefs.saveProgress(this, pg); current = pg
+                log("البدء من أول منشور في القناة")
             }
 
             loop@ while (!stopRequested) {
@@ -377,6 +389,136 @@ class CopyService : Service() {
     } catch (e: IOException) {
         Out.Net(e.message ?: "انقطاع")
     }
+
+    // =====================================================================
+    //                    فحص القناة: عدد المنشورات الحقيقية
+    // =====================================================================
+
+    /**
+     * يعدّ المنشورات الحقيقية دون إرسال أي رسالة:
+     * 1) يجد أول منشور (تحويل صغير لمحادثتك ثم حذفه).
+     * 2) معايرة: يقارن رد setMessageReaction على منشور موجود ورقم غير موجود.
+     *    إن اختلف الردّان يصبح فحص كل رقم ممكناً بلا إرسال.
+     * 3) يجد آخر منشور ثم يعدّ كل الأرقام بينهما (أو بعيّنات للقنوات الضخمة).
+     */
+    private fun runScan() {
+        cfg = Prefs.loadConfig(this)
+        api = TelegramApi(cfg.token)
+        owner = if (cfg.ownerId != 0L) cfg.ownerId.toString() else ""
+        scanning = true; scanDone = 0; scanTotal = 0; scanFound = 0
+        var err = ""
+        try {
+            if (owner.isEmpty()) throw IllegalStateException("الفحص يحتاج معرّفك، اضغط «اكتشاف»")
+            val pg = Prefs.loadProgress(this)
+            val same = pg != null && pg.source == cfg.source && pg.target == cfg.target && !pg.finished
+            val from = if (same) pg!!.nextId else cfg.startId
+            val baseDone = if (same) pg!!.copied + pg.filtered + pg.failed else 0L
+
+            // 1) أول منشور: نوافذ صغيرة من 10 أرقام لتجنب الإغراق
+            setStatus("فحص: البحث عن أول منشور…")
+            var first = -1L
+            var a = from
+            for (i in 0 until 1000) {
+                if (stopRequested) throw InterruptedException()
+                val f = firstExisting(a, 10)
+                if (f >= 0) { first = f; break }
+                if (f == -2L) throw IllegalStateException("تعذّر الوصول للقناة الأصلية")
+                a += 10
+                sleepSec(0.3)
+            }
+            if (first < 0) {
+                Prefs.setScan(this, cfg.source, 0, true, baseDone, from, from)
+                log("نتيجة الفحص: لا توجد منشورات للنسخ")
+                return
+            }
+
+            // 2) المعايرة
+            setStatus("فحص: معايرة…")
+            val sigE = sig(api.setReaction(cfg.source, first))
+            val sigM = sig(api.setReaction(cfg.source, first + 50_000_000))
+            if (sigE == sigM) throw IllegalStateException(
+                "تلجرام لا يسمح بالفحص الدقيق لهذه القناة (رد تلجرام: $sigE)")
+            fun exists(id: Long): Boolean {
+                repeat(5) {
+                    val r = try { api.setReaction(cfg.source, id) } catch (e: IOException) { sleepSec(3.0); return@repeat }
+                    if (r.code == 429) { sleepSec(r.retryAfter + 1.0); return@repeat }
+                    sleepSec(0.07)
+                    return sig(r) == sigE
+                }
+                return false
+            }
+            fun anyIn(x: Long, n: Int): Boolean {
+                for (j in 0 until n) { if (stopRequested) return false; if (exists(x + j)) return true }
+                return false
+            }
+
+            // 3) آخر منشور: قفزات مضاعفة ثم تنصيف (نافذة 20 رقماً تحسباً للمحذوف)
+            setStatus("فحص: البحث عن آخر منشور…")
+            var lo = first
+            var step = 200L
+            var hi = -1L
+            for (i in 0 until 25) {
+                if (stopRequested) throw InterruptedException()
+                if (anyIn(lo + step, 20)) { lo += step; step *= 2 } else { hi = lo + step; break }
+            }
+            if (hi < 0) hi = lo + step
+            while (hi - lo > 20 && !stopRequested) {
+                val mid = (lo + hi) / 2
+                if (anyIn(mid, 20)) lo = mid else hi = mid
+            }
+            val end = if (cfg.endId > 0) minOf(cfg.endId, hi + 20) else hi + 20
+
+            // 4) العدّ
+            val span = end - first + 1
+            var total: Long
+            val exact: Boolean
+            var last = first
+            if (span <= 5000) {
+                scanTotal = span
+                total = 0
+                for (id in first..end) {
+                    if (stopRequested) throw InterruptedException()
+                    if (exists(id)) { total++; last = id }
+                    scanDone = id - first + 1; scanFound = total
+                    setStatus("فحص: ${scanDone} من ${scanTotal} · وُجد $total منشور")
+                }
+                exact = true
+            } else {
+                val k = 1500
+                scanTotal = k.toLong()
+                var hits = 0L
+                for (i in 0 until k) {
+                    if (stopRequested) throw InterruptedException()
+                    val id = first + (span - 1) * i / (k - 1)
+                    if (exists(id)) { hits++; last = maxOf(last, id) }
+                    scanDone = (i + 1).toLong()
+                    scanFound = (span.toDouble() * hits / (i + 1)).toLong()
+                    setStatus("فحص بالعيّنات: ${i + 1} من $k")
+                }
+                total = (span.toDouble() * hits / k).toLong()
+                exact = false
+            }
+            Prefs.setScan(this, cfg.source, total, exact, baseDone, first, last)
+            Prefs.setSrcLast(this, cfg.source, last, stamp = true)
+            val msg = "نتيجة الفحص: ${if (exact) "" else "نحو "}$total منشور حقيقي"
+            log(msg); report(msg)
+        } catch (e: InterruptedException) {
+            log("⏸ أوقفت الفحص")
+        } catch (e: IllegalStateException) {
+            err = e.message ?: "خطأ"
+        } catch (e: Exception) {
+            err = e.message ?: "خطأ"
+        } finally {
+            if (err.isNotEmpty()) { log("❌ تعذّر الفحص: $err"); setStatus("❌ تعذّر الفحص — راجع السجل") }
+            else if (!stopRequested) setStatus("🏁 انتهى الفحص")
+            scanning = false
+            running = false
+            finishService()
+        }
+    }
+
+    private fun sig(r: ApiResult): String =
+        if (r.ok) "ok" else "${r.code}:" + r.description.lowercase().replace(Regex("[0-9]+"), "#")
 
     // =====================================================================
     //                               الحذف
@@ -642,137 +784,6 @@ class CopyService : Service() {
         return r.code == 400 && !d.contains("chat not found") &&
                 (d.contains("no messages") || d.contains("messages to forward not found") ||
                  d.contains("message to forward not found"))
-    }
-
-    // ---------------- فحص المصدر وعدّ منشوراته ----------------
-
-    private class ScanResult(val first: Long, val last: Long, val total: Long, val exact: Boolean)
-
-    /** عدد المنشورات القابلة للنسخ في نطاق، بالتنصيف عند وجود رسالة نظام. -1 = غير معروف */
-    private fun countRange(from: Long, span: Int): Int {
-        if (stopRequested) return -1
-        repeat(3) {
-            val r = try {
-                api.copyBatch(owner, cfg.source, (0 until span).map { from + it }, true, true, false)
-            } catch (e: IOException) { return -1 }
-            when {
-                r.ok -> {
-                    val arr = r.result as? JSONArray
-                    val n = arr?.length() ?: 0
-                    if (n > 0) {
-                        val del = JSONArray()
-                        for (i in 0 until n) del.put(arr!!.getJSONObject(i).optLong("message_id"))
-                        try { api.deleteMessages(owner, del) } catch (_: Exception) {}
-                    }
-                    return n
-                }
-                r.code == 429 -> sleepSec(r.retryAfter + 1.0)
-                isEmptyRange(r) -> return 0
-                r.description.contains("can't be", true) -> {
-                    if (span == 1) return 0                 // رسالة نظام
-                    val half = span / 2
-                    val a = countRange(from, half)
-                    val b = countRange(from + half, span - half)
-                    return if (a < 0 || b < 0) -1 else a + b
-                }
-                else -> return -1
-            }
-        }
-        return -1
-    }
-
-    /**
-     * فحص سريع قبل النسخ:
-     * 1) أول منشور حقيقي (بالتنصيف)  2) آخر منشور (قفزات مضاعفة ثم تنصيف)
-     * 3) عدد المنشورات: عدّ دقيق حتى 3000 رقم، وتقدير بالعيّنات لما هو أكبر.
-     */
-    private fun scanSource(fromId: Long, minEnd: Long): ScanResult? {
-        setStatus("فحص القناة: البحث عن أول منشور…")
-        var first = -1L
-        var a = fromId
-        for (i in 0 until 60) {                          // حتى 6000 رقم فارغ في البداية
-            if (stopRequested) return null
-            val f = firstExisting(a, 100)
-            if (f >= 0) { first = f; break }
-            if (f == -2L) return null
-            a += 100
-        }
-        if (first < 0) return null
-
-        setStatus("فحص القناة: البحث عن آخر منشور…")
-        var last = if (cfg.endId > 0) cfg.endId else estimateLast(first, minEnd)
-        if (last < first) last = first
-        val span = last - first + 1
-
-        if (span <= 3000) {
-            var total = 0L
-            var x = first
-            while (x <= last + if (cfg.endId > 0) 0 else 30) {
-                if (stopRequested) return null
-                val n = minOf(100L, (if (cfg.endId > 0) cfg.endId else last + 30) - x + 1).toInt()
-                if (n <= 0) break
-                val c = countRange(x, n)
-                if (c < 0) return ScanResult(first, last, sample(first, last), false)
-                total += c
-                setStatus("فحص القناة: وُجد $total منشور حتى الآن…")
-                x += n
-                sleepSec(0.6)
-            }
-            return ScanResult(first, last, total, true)
-        }
-        return ScanResult(first, last, sample(first, last), false)
-    }
-
-    /** تقدير عدد المنشورات بعيّنات موزعة على المدى */
-    private fun sample(first: Long, last: Long): Long {
-        val span = last - first + 1
-        val k = 15
-        val w = 20
-        var seen = 0L
-        var checked = 0L
-        for (i in 0 until k) {
-            if (stopRequested) break
-            val at = first + (span - w).coerceAtLeast(0) * i / (k - 1)
-            setStatus("فحص القناة: تقدير العدد ${i + 1}/$k…")
-            val c = countRange(at, w)
-            if (c >= 0) { seen += c; checked += w }
-            sleepSec(0.5)
-        }
-        return if (checked == 0L) span else (span.toDouble() * seen / checked).toLong()
-    }
-
-    // ---------------- تقدير آخر منشور في المصدر ----------------
-
-    /** هل يوجد منشور في 30 رقماً تبدأ من [from]؟ null = غير معروف */
-    private fun hasNear(from: Long): Boolean? {
-        for (k in 0 until 3) {
-            when (check(from + k * 10, 10)) {
-                -1 -> return null
-                1, 2 -> return true
-            }
-            sleepSec(0.4)
-        }
-        return false
-    }
-
-    private fun estimateLast(startPos: Long, minEnd: Long): Long {
-        var lo = maxOf(startPos, minEnd)
-        var step = 500L
-        var hi = -1L
-        var guard = 0
-        while (guard++ < 22 && !stopRequested) {
-            val h = hasNear(lo + step) ?: return lo
-            if (h) { lo += step; step *= 2 } else { hi = lo + step; break }
-            sleepSec(0.5)
-        }
-        if (hi < 0) return lo
-        while (hi - lo > 40 && !stopRequested) {
-            val mid = (lo + hi) / 2
-            val h = hasNear(mid) ?: break
-            if (h) lo = mid else hi = mid
-            sleepSec(0.5)
-        }
-        return lo + 20
     }
 
     private fun hasTextEdits() = cfg.replacements.isNotBlank() || cfg.removeLinks ||

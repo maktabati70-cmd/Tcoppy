@@ -118,6 +118,11 @@ class TelegramApi(private val token: String) {
     fun deleteMessages(chat: String, ids: JSONArray) =
         call("deleteMessages", JSONObject().put("chat_id", chat).put("message_ids", ids))
 
+    /** يزيل تفاعل البوت (إن وُجد) من رسالة. نستخدم ردّه لمعرفة وجود الرسالة دون إرسال شيء */
+    fun setReaction(chat: String, id: Long) =
+        call("setMessageReaction", JSONObject().put("chat_id", chat).put("message_id", id)
+            .put("reaction", JSONArray()))
+
     fun getUpdates(offset: Long, timeoutSec: Int) =
         call("getUpdates", JSONObject().put("offset", offset).put("timeout", timeoutSec)
             .put("allowed_updates", JSONArray().put("message")))

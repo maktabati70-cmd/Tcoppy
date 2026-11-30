@@ -131,6 +131,7 @@ class MainActivity : Activity() {
             findViewById<View>(R.id.etDelSpec).visibility = if (all) View.GONE else View.VISIBLE
         }
         findViewById<Button>(R.id.btnDelete).setOnClickListener { onDeleteClicked() }
+        findViewById<Button>(R.id.btnScan).setOnClickListener { onScanClicked() }
 
         // السجل يمرَّر داخل الصفحة دون أن تتحرك الصفحة معه
         findViewById<ScrollView>(R.id.logScroll).setOnTouchListener { v, _ ->
@@ -497,6 +498,21 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------------- الفحص ----------------
+
+    private fun onScanClicked() {
+        if (CopyService.running) { toast("أوقف العملية الجارية أولاً"); return }
+        val c = saveForm()
+        when {
+            c.token.isEmpty() -> { toast("أدخل توكن البوت أولاً"); return }
+            c.source.isEmpty() -> { toast("أدخل القناة الأصلية"); return }
+            c.ownerId == 0L -> { toast("الفحص يحتاج معرّفك، اضغط «اكتشاف»"); return }
+        }
+        set("source", c.source)
+        CopyService.startScan(this)
+        toast("بدأ فحص القناة")
+    }
+
     // ---------------- الحذف ----------------
 
     private fun onDeleteClicked() {
@@ -604,10 +620,32 @@ class MainActivity : Activity() {
         btnStart.isEnabled = !running
         btnStart.text = if (pg != null && !pg.finished && pg.source == c.source && pg.target == c.target) "متابعة النسخ" else "بدء النسخ"
         btnStop.isEnabled = running
+        findViewById<Button>(R.id.btnScan).apply { isEnabled = !running; alpha = if (running) 0.45f else 1f }
         btnStop.alpha = if (running) 1f else 0.45f
 
         // ---- الأرقام ----
-        if (running && CopyService.deleting) {
+        val scanRes = Prefs.scan(this, c.source)
+        if (running && CopyService.scanning) {
+            val total = CopyService.scanTotal
+            val frac = if (total > 0) CopyService.scanDone.toDouble() / total else 0.0
+            tvPercent.text = if (total > 0) "${(frac * 100).toInt()}%" else ""
+            bar.indeterminate = total == 0L
+            bar.setProgress(frac.toFloat())
+            bar.active = true
+            tvPosition.text = if (total > 0) "فحص القناة · وُجد ${fmtNum(CopyService.scanFound)} منشور حتى الآن" else "فحص القناة…"
+            tvSkipped.text = if (total > 0) fmtNum(CopyService.scanFound) else "—"
+            tvRemain.text = "—"
+            tvEta.text = "بعد انتهاء الفحص"
+        } else if (pg == null && scanRes != null) {
+            val approx = if (scanRes.exact) "" else "~"
+            tvPercent.text = "0%"
+            bar.indeterminate = false; bar.active = false; bar.setProgress(0f)
+            tvPosition.text = "القناة فيها $approx${fmtNum(scanRes.total)} منشور حقيقي · اضغط بدء النسخ"
+            tvCopied.text = "0"; tvFailed.text = "0"
+            tvSkipped.text = approx + fmtNum(scanRes.total)
+            tvRemain.text = approx + fmtNum(scanRes.total)
+            tvEta.text = etaText(c, scanRes.total)
+        } else if (running && CopyService.deleting) {
             val total = CopyService.delTotal.coerceAtLeast(1)
             val frac = CopyService.delDone.toDouble() / total
             tvPercent.text = if (CopyService.delTotal > 0) "${(frac * 100).toInt()}%" else ""
