@@ -270,18 +270,28 @@ class MainActivity : Activity() {
                     out.append("القناة الأصلية:\n")
                     out.append(chatInfo(api, c.source, botId))
                     if (c.ownerId != 0L && c.source.isNotEmpty()) {
-                        val f = api.forwardOne(c.ownerId.toString(), c.source, c.startId)
-                        when {
-                            f.ok -> {
-                                out.append("   ✅ القراءة منها تعمل\n")
+                        // نجرّب حتى 20 رسالة: أولى الرسائل غالباً رسائل نظام (إنشاء المجموعة) لا تُحوَّل
+                        var result = ""
+                        var lastErr = ""
+                        for (id in c.startId until c.startId + 20) {
+                            val f = api.forwardOne(c.ownerId.toString(), c.source, id)
+                            if (f.ok) {
+                                result = "   ✅ القراءة منها تعمل (جُرّبت الرسالة #$id)\n"
                                 (f.result as? JSONObject)?.optLong("message_id")?.let {
                                     try { api.deleteMessage(c.ownerId.toString(), it) } catch (_: Exception) {}
                                 }
+                                break
                             }
-                            f.description.contains("not found", true) && !f.description.contains("chat not found", true) ->
-                                out.append("   ✅ الوصول يعمل (الرسالة ${c.startId} غير موجودة، لا مشكلة)\n")
-                            else -> out.append("   ❌ لا يستطيع القراءة: ${f.description}\n")
+                            val d = f.description.lowercase()
+                            val skippable = (d.contains("not found") && !d.contains("chat not found")) ||
+                                    d.contains("can't be forwarded") || d.contains("can't be copied")
+                            if (!skippable) { result = "   ❌ لا يستطيع القراءة: ${f.description}\n"; break }
+                            lastErr = f.description
                         }
+                        if (result.isEmpty()) result =
+                            "   ⚠ أول 20 رسالة من #${c.startId} كلها رسائل نظام أو محذوفة.\n" +
+                            "   غيّر رقم البداية إلى رقم منشور حقيقي وأعد الاختبار.\n   ($lastErr)\n"
+                        out.append(result)
                     }
 
                     // ----- القناة الهدف: إرسال فعلي -----
