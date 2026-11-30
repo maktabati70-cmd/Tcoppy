@@ -16,7 +16,7 @@ data class CopyConfig(
     // النطاق
     val startId: Long = 1,
     val endId: Long = 0,             // 0 = حتى آخر القناة
-    val missingLimit: Int = 50,
+    val missingLimit: Int = 300,     // أرقام فارغة متتالية قبل اعتبار المصدر انتهى
     // التوقيت
     val delaySec: Double = 3.0,      // أقل انتظار
     val delayMaxSec: Double = 0.0,   // غير مستخدم حالياً

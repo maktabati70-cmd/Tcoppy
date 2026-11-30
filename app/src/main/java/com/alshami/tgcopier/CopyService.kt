@@ -143,6 +143,7 @@ class CopyService : Service() {
         var watching = false
         var netRetries = 0
         var lastReportAt = pg.copied
+        var noProbeBefore = 0L      // لا نعيد الفحص الجماعي داخل نطاق عرفنا أن فيه رسائل
 
         try {
             // ---------- فحص قبل البدء ----------
@@ -152,6 +153,11 @@ class CopyService : Service() {
                 if (!r.ok) throw IllegalStateException(
                     "لا يمكن الوصول لمحادثتك مع البوت — افتح البوت واضغط Start ثم أعد المحاولة")
             }
+            else log("ℹ بدون معرّفك: تخطّي الأرقام الفارغة أبطأ والألبومات تُرسل صوراً منفصلة")
+            // الرسالة المثبتة في المصدر تعني أن المحتوى يمتد على الأقل حتى رقمها
+            val sc = api.getChat(cfg.source)
+            if (!sc.ok) throw IllegalStateException(translate(sc.description, "source"))
+            val minEnd = (sc.result as? JSONObject)?.optJSONObject("pinned_message")?.optLong("message_id") ?: 0L
             if (cfg.commandsOn && owner.isNotEmpty()) startPoller()
 
             loop@ while (!stopRequested) {
@@ -197,9 +203,17 @@ class CopyService : Service() {
                 var count = if (cfg.needsInspect) 1 else cfg.batch.coerceIn(1, 100)
                 if (cfg.endId > 0) count = minOf(count.toLong(), cfg.endId - from + 1).toInt()
                 if (cfg.dailyLimit > 0) count = minOf(count, (cfg.dailyLimit - Prefs.todayCount(this)).coerceAtLeast(1))
-                setStatus("📤 نسخ ${rangeText(from, count)}")
+                setStatus(if (missingStreak > 0) "🔎 بحث عن المنشور التالي… #$from" else "📤 نسخ ${rangeText(from, count)}")
 
-                when (val o = step(from, count)) {
+                var outcome: Out? = null
+                if (cfg.needsInspect && missingStreak >= 3 && from >= noProbeBefore) {
+                    val span = if (cfg.endId > 0) minOf(100L, cfg.endId - from + 1).toInt() else 100
+                    val n = countExisting(from, span)
+                    if (n == 0) outcome = Out.Done(missing = span, next = from + span)
+                    else if (n > 0) noProbeBefore = from + span
+                }
+
+                when (val o = outcome ?: step(from, count)) {
                     is Out.Rate -> {
                         log("⏳ تلجرام طلب الانتظار ${o.sec} ثانية (حد السرعة)")
                         sleepSec(o.sec + 1.0); continue@loop
@@ -224,6 +238,8 @@ class CopyService : Service() {
                         netRetries = 0
                         pg = apply(pg, o)
                         Prefs.addToday(this, o.copied)
+                        if (o.lastFound >= 0 && missingStreak > 0)
+                            log("🕳 تخطّي $missingStreak رقم غير موجود (محذوف أو رسالة نظام)")
                         missingStreak = if (o.lastFound >= 0) 0 else missingStreak + (o.next - from).toInt()
                         Prefs.saveProgress(this, pg); current = pg
                         updateNotification(pg)
@@ -234,7 +250,7 @@ class CopyService : Service() {
                         }
 
                         // ---------- اكتشاف نهاية القناة ----------
-                        if (cfg.endId == 0L && missingStreak >= cfg.missingLimit) {
+                        if (cfg.endId == 0L && missingStreak >= cfg.missingLimit && pg.nextId > minEnd) {
                             log("🏁 لا رسائل بعد #${pg.lastFoundId} — على الأغلب هذه نهاية القناة")
                             pg = pg.copy(nextId = pg.lastFoundId + 1,
                                 skipped = maxOf(0, pg.skipped - missingStreak), finished = true)
@@ -247,7 +263,7 @@ class CopyService : Service() {
                             }
                             break@loop
                         }
-                        if (o.sent) setGap() else sleepSec(0.3)
+                        if (o.sent) setGap() else sleepSec(0.15)
                     }
                 }
             }
@@ -390,6 +406,29 @@ class CopyService : Service() {
             Out.Done(failed = ids.size, next = next, lastFound = ids.last())
         }
     }
+
+    /**
+     * يعدّ الرسائل الموجودة في نطاق بتحويلها دفعة واحدة لمحادثة المالك ثم حذفها.
+     * يعيد العدد، أو -1 عند خطأ (فنعود للطريقة العادية).
+     */
+    private fun countExisting(from: Long, span: Int): Int = try {
+        val ids = (0 until span).map { from + it }
+        val r = api.copyBatch(owner, cfg.source, ids, true, true, false)
+        when {
+            r.ok -> {
+                val arr = r.result as? JSONArray
+                val n = arr?.length() ?: 0
+                if (n > 0) {
+                    val del = JSONArray()
+                    for (i in 0 until n) del.put(arr!!.getJSONObject(i).optLong("message_id"))
+                    try { api.deleteMessages(owner, del) } catch (_: Exception) {}
+                }
+                n
+            }
+            isMissing(r) -> 0
+            else -> -1
+        }
+    } catch (e: IOException) { -1 }
 
     private fun hasTextEdits() = cfg.replacements.isNotBlank() || cfg.removeLinks ||
             cfg.removeMentions || cfg.signature.isNotBlank()
@@ -623,7 +662,8 @@ class CopyService : Service() {
         if (d.contains("chat not found")) return false
         return r.code == 400 && (d.contains("not found") || d.contains("can't be copied") ||
                 d.contains("can't be forwarded") || d.contains("message_id_invalid") ||
-                d.contains("messages_empty") || d.contains("message ids"))
+                d.contains("messages_empty") || d.contains("message ids") ||
+                d.contains("no messages"))
     }
 
     private fun isFatal(r: ApiResult): Boolean {

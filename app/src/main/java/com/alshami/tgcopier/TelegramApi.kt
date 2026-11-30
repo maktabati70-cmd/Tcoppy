@@ -114,6 +114,10 @@ class TelegramApi(private val token: String) {
     fun deleteMessage(chat: String, id: Long) =
         call("deleteMessage", JSONObject().put("chat_id", chat).put("message_id", id))
 
+    /** حذف حتى 100 رسالة دفعة واحدة */
+    fun deleteMessages(chat: String, ids: JSONArray) =
+        call("deleteMessages", JSONObject().put("chat_id", chat).put("message_ids", ids))
+
     fun getUpdates(offset: Long, timeoutSec: Int) =
         call("getUpdates", JSONObject().put("offset", offset).put("timeout", timeoutSec)
             .put("allowed_updates", JSONArray().put("message")))

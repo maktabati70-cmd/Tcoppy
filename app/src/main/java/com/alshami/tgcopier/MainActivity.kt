@@ -32,6 +32,8 @@ class MainActivity : Activity() {
     private lateinit var rbForward: RadioButton
     private lateinit var rbCopy: RadioButton
     private lateinit var rbUnits: List<RadioButton>
+    private lateinit var rbFromFirst: RadioButton
+    private lateinit var rbFromId: RadioButton
     private lateinit var tvStatus: TextView
     private lateinit var tvStats: TextView
     private lateinit var tvLog: TextView
@@ -66,6 +68,9 @@ class MainActivity : Activity() {
         rbForward = findViewById(R.id.rbForward)
         rbCopy = findViewById(R.id.rbCopy)
         rbUnits = listOf(findViewById(R.id.rbSec), findViewById(R.id.rbMin), findViewById(R.id.rbHour))
+        rbFromFirst = findViewById(R.id.rbFromFirst)
+        rbFromId = findViewById(R.id.rbFromId)
+        rbFromFirst.setOnCheckedChangeListener { _, _ -> updateStartField() }
         tvStatus = findViewById(R.id.tvStatus)
         tvStats = findViewById(R.id.tvStats)
         tvLog = findViewById(R.id.tvLog)
@@ -119,7 +124,10 @@ class MainActivity : Activity() {
     private fun fillForm(c: CopyConfig) {
         set("token", c.token); set("source", c.source); set("target", c.target)
         set("owner", if (c.ownerId != 0L) c.ownerId.toString() else "")
-        set("start", c.startId.toString()); set("end", c.endId.toString())
+        set("start", if (c.startId > 1) c.startId.toString() else ""); set("end", c.endId.toString())
+        rbFromFirst.isChecked = c.startId <= 1
+        rbFromId.isChecked = c.startId > 1
+        updateStartField()
         val unit = c.delayUnit.coerceIn(0, 2)
         set("delay", trimNum(c.delaySec / unitMult(unit))); set("daily", c.dailyLimit.toString())
         rbUnits[unit].isChecked = true
@@ -141,6 +149,12 @@ class MainActivity : Activity() {
         cb["report"]!!.isChecked = c.reportOn
     }
 
+    private fun updateStartField() {
+        val e = et["start"]!!
+        e.isEnabled = rbFromId.isChecked
+        e.alpha = if (rbFromId.isChecked) 1f else 0.4f
+    }
+
     private fun unitMult(u: Int) = when (u) { 1 -> 60.0; 2 -> 3600.0; else -> 1.0 }
     private fun selectedUnit() = rbUnits.indexOfFirst { it.isChecked }.coerceAtLeast(0)
     private fun unitName(u: Int) = when (u) { 1 -> "دقيقة"; 2 -> "ساعة"; else -> "ثانية" }
@@ -150,7 +164,7 @@ class MainActivity : Activity() {
         source = Prefs.normalizeChat(txt("source")),
         target = Prefs.normalizeChat(txt("target")),
         ownerId = txt("owner").trim().toLongOrNull() ?: 0L,
-        startId = Prefs.parseMessageId(txt("start"), 1).coerceAtLeast(1),
+        startId = if (rbFromFirst.isChecked) 1L else Prefs.parseMessageId(txt("start"), 1).coerceAtLeast(1),
         endId = Prefs.parseMessageId(txt("end"), 0).coerceAtLeast(0),
         delaySec = ((txt("delay").trim().replace(',', '.').toDoubleOrNull() ?: 3.0) * unitMult(selectedUnit()))
             .coerceIn(0.0, 7 * 86400.0),
@@ -184,6 +198,7 @@ class MainActivity : Activity() {
         val error = when {
             c.token.isEmpty() || !c.token.contains(":") -> "أدخل توكن البوت الصحيح"
             c.source.isEmpty() -> "أدخل القناة الأصلية"
+            rbFromId.isChecked && Prefs.parseMessageId(txt("start"), -1) < 1 -> "أدخل رقم المنشور أو رابطه للبدء منه"
             c.target.isEmpty() -> "أدخل القناة الهدف"
             c.source == c.target -> "القناة الأصلية والهدف متطابقتان"
             c.endId in 1 until c.startId -> "رقم النهاية أصغر من رقم البداية"
@@ -197,18 +212,32 @@ class MainActivity : Activity() {
         Prefs.saveConfig(this, c)
 
         val pg = Prefs.loadProgress(this)
-        val resume = pg != null && pg.source == c.source && pg.target == c.target
-        val msg = if (resume) "سيستأنف من الرسالة رقم ${pg!!.nextId}"
-                  else "سيبدأ من الرسالة رقم ${c.startId}" + (if (c.endId > 0) " حتى ${c.endId}" else " حتى آخر القناة")
-        val gap = "\nالوقت بين كل منشور: ${trimNum(c.delaySec / unitMult(c.delayUnit))} ${unitName(c.delayUnit)}" +
+        val canResume = pg != null && pg.source == c.source && pg.target == c.target && pg.nextId > c.startId
+        val from = if (c.startId <= 1) "أول منشور في القناة" else "المنشور رقم ${c.startId}"
+        val to = if (c.endId > 0) "حتى المنشور ${c.endId}" else "حتى آخر القناة"
+        val gap = "الوقت بين كل منشور: ${trimNum(c.delaySec / unitMult(c.delayUnit))} ${unitName(c.delayUnit)}" +
                   (if (c.randomDelay) " (عشوائي حوله)" else "")
         val note = if (c.ownerId == 0L) "\n\nملاحظة: بدون معرّفك تُنسخ صور الألبوم كصور منفصلة." else ""
-        AlertDialog.Builder(this)
-            .setTitle("بدء النسخ")
-            .setMessage("من: ${c.source}\nإلى: ${c.target}\n\n$msg$gap$note")
-            .setPositiveButton("ابدأ") { _, _ -> CopyService.start(this); toast("بدأ النسخ") }
-            .setNegativeButton("إلغاء", null)
-            .show()
+        val head = "من: ${c.source}\nإلى: ${c.target}\n$gap"
+
+        val startFresh = {
+            Prefs.clearProgress(this)
+            CopyService.log("بدء من $from")
+            CopyService.start(this); toast("بدأ النسخ")
+        }
+        val b = AlertDialog.Builder(this).setTitle("بدء النسخ")
+        if (canResume) {
+            b.setMessage("$head\n\nتوقف النسخ السابق عند المنشور ${pg!!.nextId - 1} (نُسخ ${pg.copied}).\n" +
+                    "هل تكمل من حيث توقف، أم تبدأ من جديد من $from؟$note")
+                .setPositiveButton("أكمل من ${pg.nextId}") { _, _ -> CopyService.start(this); toast("استئناف النسخ") }
+                .setNeutralButton("من جديد") { _, _ -> startFresh() }
+                .setNegativeButton("إلغاء", null)
+        } else {
+            b.setMessage("$head\n\nسيبدأ من $from $to.$note")
+                .setPositiveButton("ابدأ") { _, _ -> startFresh() }
+                .setNegativeButton("إلغاء", null)
+        }
+        b.show()
     }
 
     private fun confirmReset() {
@@ -270,28 +299,25 @@ class MainActivity : Activity() {
                     out.append("القناة الأصلية:\n")
                     out.append(chatInfo(api, c.source, botId))
                     if (c.ownerId != 0L && c.source.isNotEmpty()) {
-                        // نجرّب حتى 20 رسالة: أولى الرسائل غالباً رسائل نظام (إنشاء المجموعة) لا تُحوَّل
-                        var result = ""
-                        var lastErr = ""
-                        for (id in c.startId until c.startId + 20) {
-                            val f = api.forwardOne(c.ownerId.toString(), c.source, id)
-                            if (f.ok) {
-                                result = "   ✅ القراءة منها تعمل (جُرّبت الرسالة #$id)\n"
-                                (f.result as? JSONObject)?.optLong("message_id")?.let {
-                                    try { api.deleteMessage(c.ownerId.toString(), it) } catch (_: Exception) {}
-                                }
-                                break
-                            }
-                            val d = f.description.lowercase()
-                            val skippable = (d.contains("not found") && !d.contains("chat not found")) ||
-                                    d.contains("can't be forwarded") || d.contains("can't be copied")
-                            if (!skippable) { result = "   ❌ لا يستطيع القراءة: ${f.description}\n"; break }
-                            lastErr = f.description
+                        // نحوّل 100 رقم دفعة واحدة لمحادثتك، نعدّ الموجود، ثم نحذفها
+                        val ids = (0 until 100).map { c.startId + it }
+                        val f = api.copyBatch(c.ownerId.toString(), c.source, ids, true, true, false)
+                        val d = f.description.lowercase()
+                        if (f.ok) {
+                            val arr = f.result as? JSONArray
+                            val n = arr?.length() ?: 0
+                            if (n > 0) {
+                                val del = JSONArray()
+                                for (i in 0 until n) del.put(arr!!.getJSONObject(i).optLong("message_id"))
+                                try { api.deleteMessages(c.ownerId.toString(), del) } catch (_: Exception) {}
+                                out.append("   ✅ القراءة تعمل: وُجد $n منشور بين #${c.startId} و#${c.startId + 99}\n")
+                            } else out.append("   ⚠ لا منشورات بين #${c.startId} و#${c.startId + 99}، سيتخطاها التطبيق\n")
+                        } else if (d.contains("no messages") || (d.contains("not found") && !d.contains("chat not found"))) {
+                            out.append("   ⚠ لا منشورات بين #${c.startId} و#${c.startId + 99} (محذوفة أو رسائل نظام).\n" +
+                                       "   الوصول يعمل، والتطبيق سيتخطاها تلقائياً.\n")
+                        } else {
+                            out.append("   ❌ لا يستطيع القراءة: ${f.description}\n")
                         }
-                        if (result.isEmpty()) result =
-                            "   ⚠ أول 20 رسالة من #${c.startId} كلها رسائل نظام أو محذوفة.\n" +
-                            "   غيّر رقم البداية إلى رقم منشور حقيقي وأعد الاختبار.\n   ($lastErr)\n"
-                        out.append(result)
                     }
 
                     // ----- القناة الهدف: إرسال فعلي -----
