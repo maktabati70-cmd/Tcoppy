@@ -1,0 +1,684 @@
+package com.alshami.tgcopier
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.random.Random
+
+/**
+ * خدمة أمامية تنفّذ النسخ في الخلفية.
+ * طريقتان للعمل:
+ *  - سريعة: copyMessages/forwardMessages دفعة واحدة (عند عدم وجود فلاتر أو تعديل).
+ *  - ذكية: تقرأ كل رسالة (بتحويلها مؤقتاً لمحادثة المالك ثم حذفها) لتفلترها وتعدّل نصها.
+ */
+class CopyService : Service() {
+
+    companion object {
+        const val ACTION_START = "start"
+        const val ACTION_STOP = "stop"
+        private const val CHANNEL_ID = "copy_progress"
+        private const val NOTIF_ID = 7001
+        private const val MAX_LOG = 300
+
+        @Volatile var running = false
+            private set
+        @Volatile var status = "متوقف"
+            private set
+        @Volatile private var stopRequested = false
+        @Volatile var sessionStartId = 0L
+            private set
+        @Volatile var sessionStartMs = 0L
+            private set
+
+        private val logLines = ArrayDeque<String>()
+        private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+        fun log(msg: String) {
+            synchronized(logLines) {
+                logLines.addFirst("[${timeFmt.format(Date())}] $msg")
+                while (logLines.size > MAX_LOG) logLines.removeLast()
+            }
+        }
+
+        fun logText(): String = synchronized(logLines) { logLines.joinToString("\n") }
+        fun clearLog() = synchronized(logLines) { logLines.clear() }
+
+        fun start(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, CopyService::class.java).setAction(ACTION_START))
+        }
+
+        fun stop(ctx: Context) {
+            stopRequested = true
+            ctx.startService(Intent(ctx, CopyService::class.java).setAction(ACTION_STOP))
+        }
+    }
+
+    /** نتيجة خطوة نسخ واحدة */
+    private sealed class Out {
+        class Done(
+            val copied: Int = 0, val missing: Int = 0, val filtered: Int = 0, val failed: Int = 0,
+            val next: Long, val lastFound: Long = -1, val sent: Boolean = false
+        ) : Out()
+        class Rate(val sec: Int) : Out()
+        class Fatal(val msg: String) : Out()
+        class Net(val msg: String) : Out()
+    }
+
+    private var worker: Thread? = null
+    private var poller: Thread? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private lateinit var cfg: CopyConfig
+    private lateinit var api: TelegramApi
+    private var owner = ""
+    @Volatile private var current: Progress? = null
+    /** رسائل قُرئت مسبقاً أثناء تجميع الألبوم (null = غير موجودة) */
+    private val peeked = HashMap<Long, JSONObject?>()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startAsForeground("جارِ التحضير…")
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopRequested = true
+                if (worker?.isAlive != true) finishService()
+            }
+            else -> if (!running) {
+                stopRequested = false
+                running = true
+                acquireWakeLock()
+                worker = Thread({ runCopy() }, "copy-worker").also { it.start() }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    // =====================================================================
+    //                             الحلقة الرئيسية
+    // =====================================================================
+
+    private fun runCopy() {
+        cfg = Prefs.loadConfig(this)
+        api = TelegramApi(cfg.token)
+        owner = if (cfg.ownerId != 0L) cfg.ownerId.toString() else ""
+        peeked.clear()
+
+        val saved = Prefs.loadProgress(this)
+        var pg = if (saved != null && saved.source == cfg.source && saved.target == cfg.target) {
+            log("استئناف من الرسالة رقم ${saved.nextId}")
+            saved.copy(finished = false)
+        } else {
+            log("بدء نسخ جديد من الرسالة رقم ${cfg.startId}")
+            Progress(cfg.source, cfg.target, cfg.startId, cfg.startId - 1)
+        }
+        Prefs.saveProgress(this, pg)
+        current = pg
+        sessionStartId = pg.nextId
+        sessionStartMs = System.currentTimeMillis()
+
+        var errorStop = false
+        var errorMsg = ""
+        var missingStreak = 0
+        var watching = false
+        var netRetries = 0
+        var lastReportAt = pg.copied
+
+        try {
+            // ---------- فحص قبل البدء ----------
+            if (cfg.needsInspect) {
+                log("🧠 الوضع الذكي مفعّل (فلترة/تعديل) — رسالة واحدة في كل مرة")
+                if (owner.isEmpty()) throw IllegalStateException(
+                    "الفلاتر وتعديل النص تحتاج معرّفك (قسم حساب المالك)")
+                val r = api.getChat(owner)
+                if (!r.ok) throw IllegalStateException(
+                    "لا يمكن الوصول لمحادثتك مع البوت — افتح البوت واضغط Start ثم أعد المحاولة")
+            }
+            if (cfg.commandsOn && owner.isNotEmpty()) startPoller()
+
+            loop@ while (!stopRequested) {
+                if (!waitSchedule()) break@loop
+
+                // ---------- وضع المراقبة ----------
+                if (watching) {
+                    setStatus("👀 مراقبة الجديد… الموضع ${pg.nextId}")
+                    var probe = pg.nextId
+                    var found = false
+                    for (i in 0 until 5) {           // ننظر للأمام تحسباً لرسائل محذوفة
+                        if (stopRequested) break@loop
+                        when (val o = step(probe, 1)) {
+                            is Out.Rate -> { sleepSec(o.sec + 1.0); break }
+                            is Out.Fatal -> { errorStop = true; errorMsg = o.msg; break@loop }
+                            is Out.Net -> break
+                            is Out.Done -> {
+                                if (o.lastFound >= 0) {
+                                    pg = apply(pg, o, extraSkipped = (probe - pg.nextId).toInt())
+                                    Prefs.saveProgress(this, pg); current = pg
+                                    Prefs.addToday(this, o.copied)
+                                    found = true
+                                    break
+                                }
+                                probe = o.next
+                            }
+                        }
+                    }
+                    sleepSec(if (found) nextDelay() else cfg.watchEverySec.coerceAtLeast(10).toDouble())
+                    continue@loop
+                }
+
+                // ---------- اكتمال النطاق المحدد ----------
+                if (cfg.endId > 0 && pg.nextId > cfg.endId) {
+                    log("🏁 اكتمل النسخ حتى الرسالة ${cfg.endId}")
+                    pg = pg.copy(finished = true); Prefs.saveProgress(this, pg); current = pg
+                    if (cfg.watch) { report("🏁 اكتمل النسخ، وبدأت مراقبة الجديد.\n" + summary(pg)); watching = true; continue@loop }
+                    break@loop
+                }
+
+                val from = pg.nextId
+                var count = if (cfg.needsInspect) 1 else cfg.batch.coerceIn(1, 100)
+                if (cfg.endId > 0) count = minOf(count.toLong(), cfg.endId - from + 1).toInt()
+                if (cfg.dailyLimit > 0) count = minOf(count, (cfg.dailyLimit - Prefs.todayCount(this)).coerceAtLeast(1))
+                setStatus("📤 نسخ ${rangeText(from, count)}")
+
+                when (val o = step(from, count)) {
+                    is Out.Rate -> {
+                        log("⏳ تلجرام طلب الانتظار ${o.sec} ثانية (حد السرعة)")
+                        sleepSec(o.sec + 1.0); continue@loop
+                    }
+                    is Out.Net -> {
+                        netRetries++
+                        log("⚠ خطأ شبكة (${o.msg}) — محاولة $netRetries/5")
+                        if (netRetries >= 5) {
+                            pg = pg.copy(failed = pg.failed + count, nextId = from + count)
+                            Prefs.saveProgress(this, pg); current = pg
+                            log("⛔ تخطّي ${rangeText(from, count)} بعد 5 محاولات")
+                            netRetries = 0
+                        } else sleepSec(10.0)
+                        continue@loop
+                    }
+                    is Out.Fatal -> {
+                        log("❌ خطأ يمنع المتابعة: ${o.msg}")
+                        errorStop = true; errorMsg = o.msg
+                        break@loop
+                    }
+                    is Out.Done -> {
+                        netRetries = 0
+                        pg = apply(pg, o)
+                        Prefs.addToday(this, o.copied)
+                        missingStreak = if (o.lastFound >= 0) 0 else missingStreak + (o.next - from).toInt()
+                        Prefs.saveProgress(this, pg); current = pg
+                        updateNotification(pg)
+
+                        if (cfg.reportEvery > 0 && pg.copied - lastReportAt >= cfg.reportEvery) {
+                            lastReportAt = pg.copied
+                            report("📊 تقرير دوري\n" + summary(pg))
+                        }
+
+                        // ---------- اكتشاف نهاية القناة ----------
+                        if (cfg.endId == 0L && missingStreak >= cfg.missingLimit) {
+                            log("🏁 لا رسائل بعد #${pg.lastFoundId} — على الأغلب هذه نهاية القناة")
+                            pg = pg.copy(nextId = pg.lastFoundId + 1,
+                                skipped = maxOf(0, pg.skipped - missingStreak), finished = true)
+                            Prefs.saveProgress(this, pg); current = pg
+                            missingStreak = 0
+                            if (cfg.watch) {
+                                report("🏁 انتهى نسخ القناة، وبدأت مراقبة الجديد.\n" + summary(pg))
+                                log("👀 بدء مراقبة المنشورات الجديدة")
+                                watching = true; continue@loop
+                            }
+                            break@loop
+                        }
+                        sleepSec(if (o.sent) nextDelay() else 0.3)
+                    }
+                }
+            }
+        } catch (e: InterruptedException) {
+            // إيقاف
+        } catch (e: IllegalStateException) {
+            log("❌ ${e.message}"); errorStop = true; errorMsg = e.message ?: ""
+        } catch (e: IOException) {
+            log("❌ تعذّر الاتصال: ${e.message}"); errorStop = true; errorMsg = "تعذّر الاتصال بتلجرام"
+        } catch (e: Exception) {
+            log("❌ خطأ غير متوقع: ${e.message}"); errorStop = true; errorMsg = e.message ?: "خطأ"
+        }
+
+        Prefs.saveProgress(this, pg); current = pg
+        when {
+            errorStop -> report("❌ توقف النسخ بسبب خطأ:\n$errorMsg\n\n" + summary(pg))
+            stopRequested -> { log("⏸ تم الإيقاف — الموضع محفوظ عند ${pg.nextId}"); report("⏸ تم إيقاف النسخ.\n" + summary(pg)) }
+            pg.finished -> report("🏁 اكتمل النسخ بنجاح.\n" + summary(pg))
+        }
+        setStatus(when {
+            errorStop -> "❌ توقف بسبب خطأ — راجع السجل"
+            pg.finished && !stopRequested -> "🏁 اكتمل — نُسخ ${pg.copied}"
+            else -> "⏸ متوقف عند ${pg.nextId}"
+        })
+        running = false
+        poller?.interrupt()
+        finishService()
+    }
+
+    private fun apply(pg: Progress, o: Out.Done, extraSkipped: Int = 0) = pg.copy(
+        copied = pg.copied + o.copied,
+        skipped = pg.skipped + o.missing + extraSkipped,
+        filtered = pg.filtered + o.filtered,
+        failed = pg.failed + o.failed,
+        nextId = o.next,
+        lastFoundId = if (o.lastFound >= 0) o.lastFound else pg.lastFoundId
+    )
+
+    private fun step(from: Long, count: Int): Out = try {
+        if (cfg.needsInspect) processPost(from) else fastBatch(from, count)
+    } catch (e: IOException) {
+        Out.Net(e.message ?: "انقطاع")
+    }
+
+    // =====================================================================
+    //                         الطريقة السريعة (دفعات)
+    // =====================================================================
+
+    private fun fastBatch(from: Long, count: Int): Out {
+        val ids = (0 until count).map { from + it }
+        val r = api.copyBatch(cfg.target, cfg.source, ids, cfg.forward, cfg.silent, cfg.removeCaption)
+        classify(r)?.let { return it }
+        val next = from + count
+        return when {
+            r.ok -> {
+                val n = (r.result as? JSONArray)?.length() ?: 0
+                if (n > 0) log("✅ ${rangeText(from, count)} ← نُسخ $n" +
+                        if (n < count) " (تخطّي ${count - n} غير موجودة)" else "")
+                val lastFound = when {
+                    n == 0 -> -1L
+                    n >= count -> next - 1
+                    else -> from + n - 1          // تقدير: الناقص غالباً في آخر الدفعة
+                }
+                Out.Done(copied = n, missing = count - n, next = next, lastFound = lastFound, sent = n > 0)
+            }
+            isMissing(r) -> Out.Done(missing = count, next = next)
+            else -> {
+                log("⚠ ${rangeText(from, count)}: ${r.description} — تم التخطّي")
+                Out.Done(failed = count, next = next)
+            }
+        }
+    }
+
+    // =====================================================================
+    //                    الطريقة الذكية (فلترة وتعديل)
+    // =====================================================================
+
+    /** يقرأ محتوى رسالة: يعيد (خطأ، الرسالة). الرسالة null = غير موجودة */
+    private fun inspect(id: Long): Pair<Out?, JSONObject?> {
+        if (peeked.containsKey(id)) return null to peeked.remove(id)
+        val r = api.forwardOne(owner, cfg.source, id)
+        classify(r)?.let { return it to null }
+        if (r.ok) {
+            val m = r.result as JSONObject
+            try { api.deleteMessage(owner, m.getLong("message_id")) } catch (_: Exception) {}
+            return null to m
+        }
+        if (isMissing(r)) return null to null
+        log("⚠ #$id: ${r.description}")
+        return Out.Done(failed = 1, next = id + 1, lastFound = id) to null
+    }
+
+    private fun processPost(id: Long): Out {
+        val (err, first) = inspect(id)
+        if (err != null) return err
+        if (first == null) return Out.Done(missing = 1, next = id + 1)
+
+        // ----- تجميع الألبوم -----
+        val post = mutableListOf(first)
+        val ids = mutableListOf(id)
+        if (Content.albumType(first) != null) {
+            val gid = first.optString("media_group_id", "")
+            val date = Content.originDate(first)
+            var k = id + 1
+            while (post.size < 10 && !stopRequested) {
+                val (e2, m2) = inspect(k)
+                if (e2 != null) break
+                if (m2 == null) { peeked[k] = null; break }
+                val same = if (gid.isNotEmpty()) m2.optString("media_group_id", "") == gid
+                else Content.albumType(m2) != null && date > 0 && Content.originDate(m2) == date &&
+                        !(Content.hasText(m2) && post.any { Content.hasText(it) })
+                if (!same) { peeked[k] = m2; break }
+                post.add(m2); ids.add(k); k++
+            }
+        }
+        val next = ids.last() + 1
+        val label = if (ids.size == 1) "#$id" else "#$id–#${ids.last()} (ألبوم ${ids.size})"
+
+        // ----- الفلترة -----
+        Content.filterReason(post, cfg)?.let { reason ->
+            log("⏭ $label: $reason")
+            return Out.Done(filtered = ids.size, next = next, lastFound = ids.last())
+        }
+
+        // ----- الإرسال -----
+        val r: ApiResult = when {
+            cfg.forward -> api.copyBatch(cfg.target, cfg.source, ids, true, cfg.silent, false)
+            post.size > 1 -> sendAlbum(post, ids)
+            else -> sendSingle(post[0], id) ?: run {
+                log("⏭ $label: أصبح فارغاً بعد التعديل")
+                return Out.Done(filtered = 1, next = next, lastFound = id)
+            }
+        }
+        classify(r)?.let { return it }
+        return if (r.ok) {
+            log("✅ $label")
+            Out.Done(copied = ids.size, next = next, lastFound = ids.last(), sent = true)
+        } else {
+            log("⚠ $label: ${r.description}")
+            Out.Done(failed = ids.size, next = next, lastFound = ids.last())
+        }
+    }
+
+    private fun hasTextEdits() = cfg.replacements.isNotBlank() || cfg.removeLinks ||
+            cfg.removeMentions || cfg.signature.isNotBlank()
+
+    /** إرسال رسالة واحدة بعد تعديلها. null = أصبحت فارغة */
+    private fun sendSingle(m: JSONObject, id: Long): ApiResult? {
+        val txt = Content.text(m)
+        val ents = Content.entities(m)
+
+        if (Content.category(m) == "text") {
+            var html = Content.transform(txt, ents, cfg, true)
+            if (html == null && !cfg.removeButtons)
+                return api.copyOne(cfg.target, cfg.source, id, cfg.silent)
+            if (html == null) html = Content.toHtml(txt, ents)
+            if (html.isBlank()) return null
+            if (Content.visibleLength(html) > 4096) {
+                html = Content.transform(txt, ents, cfg, false) ?: Content.toHtml(txt, ents)
+                if (Content.visibleLength(html) > 4096)
+                    return api.copyOne(cfg.target, cfg.source, id, cfg.silent)
+            }
+            val markup = if (cfg.removeButtons) null else urlButtons(m)
+            val r = api.sendMessage(cfg.target, html, cfg.silent, markup)
+            // إن فشل التنسيق لأي سبب نرسل النص كما هو
+            if (!r.ok && r.code == 400 && r.description.contains("parse", true))
+                return api.copyOne(cfg.target, cfg.source, id, cfg.silent, removeButtons = cfg.removeButtons)
+            return r
+        }
+
+        // وسائط
+        val captionable = Content.albumType(m) != null || m.has("animation") || m.has("voice")
+        if (!captionable || cfg.removeCaption)
+            return api.copyOne(cfg.target, cfg.source, id, cfg.silent,
+                removeCaption = cfg.removeCaption && captionable, removeButtons = cfg.removeButtons)
+        var cap = Content.transform(txt, ents, cfg, true)
+        if (cap != null && Content.visibleLength(cap) > 1024) {
+            cap = Content.transform(txt, ents, cfg, false)
+            if (cap != null && Content.visibleLength(cap) > 1024) cap = null
+        }
+        if (cap != null && cap.isBlank())
+            return api.copyOne(cfg.target, cfg.source, id, cfg.silent, removeCaption = true,
+                removeButtons = cfg.removeButtons)
+        val r = api.copyOne(cfg.target, cfg.source, id, cfg.silent, captionHtml = cap,
+            removeButtons = cfg.removeButtons)
+        if (!r.ok && r.code == 400 && r.description.contains("parse", true))
+            return api.copyOne(cfg.target, cfg.source, id, cfg.silent, removeButtons = cfg.removeButtons)
+        return r
+    }
+
+    private fun sendAlbum(post: List<JSONObject>, ids: List<Long>): ApiResult {
+        val plainCopy = { api.copyBatch(cfg.target, cfg.source, ids, false, cfg.silent, cfg.removeCaption) }
+        if (!hasTextEdits()) return plainCopy()
+
+        val media = JSONArray()
+        val capIdx = post.indexOfFirst { Content.hasText(it) }.let { if (it < 0) 0 else it }
+        for ((i, m) in post.withIndex()) {
+            val t = Content.albumType(m) ?: return plainCopy()
+            val fid = Content.fileId(m, t) ?: return plainCopy()
+            val o = JSONObject().put("type", t).put("media", fid)
+            if (m.optBoolean("has_media_spoiler", false)) o.put("has_spoiler", true)
+            if (!cfg.removeCaption) {
+                val txt = Content.text(m); val ents = Content.entities(m)
+                val withSig = i == capIdx
+                var html: String? = if (Content.hasText(m) || withSig) Content.transform(txt, ents, cfg, withSig) else null
+                if (html == null && Content.hasText(m)) html = Content.toHtml(txt, ents)
+                if (html != null && Content.visibleLength(html) > 1024)
+                    html = Content.transform(txt, ents, cfg, false) ?: Content.toHtml(txt, ents)
+                if (!html.isNullOrBlank()) o.put("caption", html).put("parse_mode", "HTML")
+            }
+            media.put(o)
+        }
+        val r = api.sendMediaGroup(cfg.target, media, cfg.silent)
+        if (!r.ok && r.code == 400) return plainCopy()     // ألبوم مختلط أو تنسيق غير مقبول
+        return r
+    }
+
+    /** نحتفظ فقط بأزرار الروابط (أزرار البوتات الأخرى لن تعمل) */
+    private fun urlButtons(m: JSONObject): JSONObject? {
+        val kb = m.optJSONObject("reply_markup")?.optJSONArray("inline_keyboard") ?: return null
+        val rows = JSONArray()
+        for (i in 0 until kb.length()) {
+            val row = kb.optJSONArray(i) ?: continue
+            val nr = JSONArray()
+            for (j in 0 until row.length()) {
+                val b = row.optJSONObject(j) ?: continue
+                if (b.has("url")) nr.put(JSONObject().put("text", b.optString("text")).put("url", b.optString("url")))
+            }
+            if (nr.length() > 0) rows.put(nr)
+        }
+        return if (rows.length() > 0) JSONObject().put("inline_keyboard", rows) else null
+    }
+
+    // =====================================================================
+    //                       الجدولة والتوقيت
+    // =====================================================================
+
+    private fun inHours(h: Int): Boolean = when {
+        cfg.hourFrom < cfg.hourTo -> h >= cfg.hourFrom && h < cfg.hourTo
+        cfg.hourFrom > cfg.hourTo -> h >= cfg.hourFrom || h < cfg.hourTo   // مثل 22 ← 6
+        else -> true
+    }
+
+    /** ينتظر ساعات العمل والحد اليومي. يعيد false إذا طُلب الإيقاف */
+    private fun waitSchedule(): Boolean {
+        var lastNote = ""
+        while (!stopRequested) {
+            val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val note = when {
+                cfg.hoursOn && !inHours(h) -> "🌙 خارج ساعات العمل — يستأنف الساعة ${cfg.hourFrom}:00"
+                cfg.dailyLimit > 0 && Prefs.todayCount(this) >= cfg.dailyLimit ->
+                    "📅 وصل الحد اليومي (${cfg.dailyLimit}) — يستأنف غداً"
+                else -> ""
+            }
+            if (note.isEmpty()) return true
+            if (note != lastNote) {
+                log(note); setStatus(note)
+                if (lastNote.isEmpty()) report(note + "\n" + (current?.let { summary(it) } ?: ""))
+                lastNote = note
+            }
+            sleepSec(30.0)
+        }
+        return false
+    }
+
+    private fun nextDelay(): Double =
+        if (cfg.delayMaxSec > cfg.delaySec) cfg.delaySec + Random.nextDouble() * (cfg.delayMaxSec - cfg.delaySec)
+        else cfg.delaySec
+
+    private fun sleepSec(sec: Double) {
+        var left = (sec * 1000).toLong()
+        while (left > 0 && !stopRequested) {
+            val s = minOf(left, 250L)
+            Thread.sleep(s)
+            left -= s
+        }
+    }
+
+    // =====================================================================
+    //                  التقارير وأوامر التحكم من تلجرام
+    // =====================================================================
+
+    private fun summary(pg: Progress): String {
+        val range = if (cfg.endId > 0) " من ${cfg.endId}" else ""
+        return "📍 الموضع: ${pg.nextId}$range\n✅ نُسخ: ${pg.copied}\n⏭ مستبعد بالفلاتر: ${pg.filtered}\n" +
+               "🕳 غير موجود: ${pg.skipped}\n❌ فشل: ${pg.failed}\n📅 اليوم: ${Prefs.todayCount(this)}" +
+               (if (cfg.dailyLimit > 0) " / ${cfg.dailyLimit}" else "") +
+               "\n🔁 ${cfg.source} ← ${cfg.target}"
+    }
+
+    private fun report(text: String) {
+        if (!cfg.reportOn || owner.isEmpty()) return
+        try { api.sendMessage(owner, "ناسخ القنوات\n\n$text", parseHtml = false) } catch (_: Exception) {}
+    }
+
+    private fun startPoller() {
+        poller = Thread({ try { pollLoop() } catch (_: Exception) {} }, "cmd-poller").apply { isDaemon = true; start() }
+    }
+
+    private fun pollLoop() {
+        var offset = 0L
+        try {   // تجاهل الأوامر القديمة
+            val r = api.getUpdates(-1, 0)
+            val arr = r.result as? JSONArray
+            if (arr != null && arr.length() > 0)
+                offset = arr.getJSONObject(arr.length() - 1).optLong("update_id") + 1
+        } catch (_: Exception) {}
+
+        while (running && !stopRequested) {
+            val r = try { api.getUpdates(offset, 20) } catch (e: IOException) {
+                try { Thread.sleep(5000) } catch (_: InterruptedException) { return }
+                continue
+            }
+            if (r.code == 409) { log("⚠ أوامر تلجرام معطّلة: البوت مرتبط بـ webhook أو برنامج آخر"); return }
+            val arr = r.result as? JSONArray ?: continue
+            for (i in 0 until arr.length()) {
+                val u = arr.optJSONObject(i) ?: continue
+                offset = u.optLong("update_id") + 1
+                val msg = u.optJSONObject("message") ?: continue
+                val chatId = msg.optJSONObject("chat")?.optLong("id") ?: continue
+                if (chatId != cfg.ownerId) continue
+                val cmd = msg.optString("text").trim().substringBefore(' ').substringBefore('@').lowercase()
+                val reply = when (cmd) {
+                    "/status" -> "📊 الحالة: $status\n\n" + (current?.let { summary(it) } ?: "")
+                    "/stop" -> { stopRequested = true; log("⏸ إيقاف بأمر من تلجرام"); "⏸ جارِ الإيقاف… سيُحفظ الموضع" }
+                    "/start", "/help" -> "الأوامر المتاحة أثناء النسخ:\n/status — حالة النسخ\n/stop — إيقاف وحفظ الموضع"
+                    else -> null
+                }
+                if (reply != null) try { api.sendMessage(owner, reply, parseHtml = false) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // =====================================================================
+    //                            تصنيف الأخطاء
+    // =====================================================================
+
+    private fun classify(r: ApiResult): Out? = when {
+        r.ok -> null
+        r.code == 429 -> Out.Rate(r.retryAfter)
+        isFatal(r) -> Out.Fatal(translate(r.description))
+        else -> null
+    }
+
+    private fun isMissing(r: ApiResult): Boolean {
+        val d = r.description.lowercase()
+        if (d.contains("chat not found")) return false
+        return r.code == 400 && (d.contains("not found") || d.contains("can't be copied") ||
+                d.contains("can't be forwarded") || d.contains("message_id_invalid") ||
+                d.contains("messages_empty") || d.contains("message ids"))
+    }
+
+    private fun isFatal(r: ApiResult): Boolean {
+        val d = r.description.lowercase()
+        return r.code == 401 || r.code == 403 || r.code == 404 ||
+                d.contains("chat not found") || d.contains("not enough rights") ||
+                d.contains("have no rights") || d.contains("bot was kicked") ||
+                d.contains("not a member") || d.contains("chat_admin_required") ||
+                d.contains("protected")
+    }
+
+    private fun translate(d: String): String {
+        val l = d.lowercase()
+        return when {
+            l.contains("unauthorized") -> "التوكن غير صحيح"
+            l.contains("blocked") -> "أنت حظرت البوت — افتحه واضغط Start"
+            l.contains("chat not found") -> "القناة غير موجودة أو البوت ليس عضواً فيها"
+            l.contains("not enough rights") || l.contains("have no rights") || l.contains("admin_required") ->
+                "البوت لا يملك صلاحية النشر في القناة الهدف"
+            l.contains("kicked") -> "تم طرد البوت من القناة"
+            l.contains("protected") -> "القناة الأصلية تمنع النسخ (محتوى محمي) — أوقف الحماية من إعداداتها"
+            else -> d
+        }
+    }
+
+    private fun rangeText(from: Long, count: Int) =
+        if (count == 1) "#$from" else "#$from–#${from + count - 1}"
+
+    private fun setStatus(s: String) { status = s }
+
+    // =====================================================================
+    //                               الإشعار
+    // =====================================================================
+
+    private fun buildNotification(text: String): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "تقدّم النسخ", NotificationManager.IMPORTANCE_LOW))
+        }
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stopPi = PendingIntent.getService(this, 1,
+            Intent(this, CopyService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("ناسخ القنوات")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null as Icon?, "إيقاف", stopPi).build())
+            .build()
+    }
+
+    private fun startAsForeground(text: String) {
+        val n = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(NOTIF_ID, n)
+    }
+
+    private fun updateNotification(pg: Progress) {
+        val text = if (cfg.endId > 0) "الموضع ${pg.nextId} من ${cfg.endId} • نُسخ ${pg.copied}"
+                   else "الموضع ${pg.nextId} • نُسخ ${pg.copied}"
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
+    }
+
+    private fun acquireWakeLock() {
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TgCopier::copy").apply {
+                setReferenceCounted(false); acquire()
+            }
+    }
+
+    private fun finishService() {
+        try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
+        wakeLock = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        stopRequested = true
+        poller?.interrupt()
+        super.onDestroy()
+    }
+}
