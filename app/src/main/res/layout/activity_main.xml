@@ -461,6 +461,75 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- ================= حذف المنشورات ================= -->
+        <LinearLayout android:id="@+id/btnDelSection" style="@style/Expander"
+            android:layout_marginTop="12dp">
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="حذف المنشورات"
+                    android:textColor="@color/text"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="حذف منشورات محددة أو كل محتوى القناة"
+                    android:textColor="@color/muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+            <ImageView
+                android:id="@+id/ivDelChevron"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_chevron" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/delBox"
+            style="@style/Card"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="0dp"
+            android:visibility="gone">
+            <TextView style="@style/Label" android:layout_marginTop="0dp" android:text="من أي قناة" />
+            <RadioGroup style="@style/Seg">
+                <RadioButton android:id="@+id/rbDelTarget" style="@style/SegItem"
+                    android:checked="true" android:text="القناة الهدف" />
+                <RadioButton android:id="@+id/rbDelSource" style="@style/SegItem"
+                    android:text="القناة الأصلية" />
+            </RadioGroup>
+
+            <TextView style="@style/Label" android:text="ماذا تحذف" />
+            <RadioGroup style="@style/Seg">
+                <RadioButton android:id="@+id/rbDelSome" style="@style/SegItem"
+                    android:checked="true" android:text="منشورات محددة" />
+                <RadioButton android:id="@+id/rbDelAll" style="@style/SegItem"
+                    android:text="كل محتوى القناة" />
+            </RadioGroup>
+
+            <EditText android:id="@+id/etDelSpec" style="@style/FieldMulti"
+                android:layout_marginTop="10dp"
+                android:hint="الصق روابط المنشورات أو أرقامها. نطاق: 120-150" />
+
+            <TextView style="@style/Hint"
+                android:text="يحتاج البوت صلاحية «حذف الرسائل» في القناة. الحذف نهائي ولا يمكن التراجع عنه." />
+
+            <Button
+                android:id="@+id/btnDelete"
+                style="@style/BtnDanger"
+                android:layout_width="match_parent"
+                android:layout_weight="0"
+                android:layout_marginStart="0dp"
+                android:layout_marginEnd="0dp"
+                android:layout_marginTop="14dp"
+                android:text="حذف" />
+        </LinearLayout>
+
         <!-- ================= السجل (قائمة منسدلة) ================= -->
         <LinearLayout
             android:layout_width="match_parent"

@@ -126,6 +126,11 @@ class MainActivity : Activity() {
         // الأقسام القابلة للطي
         setupExpander(R.id.btnAdvanced, R.id.advancedBox, R.id.ivAdvChevron, null)
         setupExpander(R.id.btnLog, R.id.logBox, R.id.ivLogChevron) { refresh() }
+        setupExpander(R.id.btnDelSection, R.id.delBox, R.id.ivDelChevron, null)
+        findViewById<RadioButton>(R.id.rbDelAll).setOnCheckedChangeListener { _, all ->
+            findViewById<View>(R.id.etDelSpec).visibility = if (all) View.GONE else View.VISIBLE
+        }
+        findViewById<Button>(R.id.btnDelete).setOnClickListener { onDeleteClicked() }
 
         // السجل يمرَّر داخل الصفحة دون أن تتحرك الصفحة معه
         findViewById<ScrollView>(R.id.logScroll).setOnTouchListener { v, _ ->
@@ -492,6 +497,71 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------------- الحذف ----------------
+
+    private fun onDeleteClicked() {
+        if (CopyService.running) { toast("أوقف العملية الجارية أولاً"); return }
+        val c = saveForm()
+        if (c.token.isEmpty()) { toast("أدخل توكن البوت أولاً"); return }
+        val toTarget = findViewById<RadioButton>(R.id.rbDelTarget).isChecked
+        val chat = if (toTarget) c.target else c.source
+        val name = if (toTarget) "القناة الهدف" else "القناة الأصلية"
+        if (chat.isEmpty()) { toast("أدخل $name في الإعداد الأساسي"); return }
+        val all = findViewById<RadioButton>(R.id.rbDelAll).isChecked
+
+        if (!all) {
+            val spec = findViewById<EditText>(R.id.etDelSpec).text.toString()
+            val ids = CopyService.parseSpec(spec)
+            when {
+                ids == null -> { toast("صيغة غير صحيحة. مثال: 120-150 أو رابط منشور"); return }
+                ids.isEmpty() -> { toast("الصق روابط المنشورات أو أرقامها"); return }
+            }
+            AlertDialog.Builder(this)
+                .setTitle("حذف منشورات")
+                .setMessage("سيُحذف ${ids!!.size} منشور من $name ($chat).\nلا يمكن التراجع عن الحذف.")
+                .setPositiveButton("حذف") { _, _ ->
+                    CopyService.startDelete(this, chat, spec, false, false); toast("بدأ الحذف")
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
+            return
+        }
+
+        // حذف كل المحتوى: تأكيد بكتابة كلمة "حذف"
+        val dp = resources.displayMetrics.density
+        val input = EditText(this).apply {
+            hint = "اكتب: حذف"
+            setBackgroundResource(R.drawable.field_bg)
+            setTextColor(Color.parseColor("#E8EEF6"))
+            setHintTextColor(Color.parseColor("#56677F"))
+            setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+            minHeight = (48 * dp).toInt()
+            isSingleLine = true
+        }
+        val reset = android.widget.CheckBox(this).apply {
+            text = "تصفير تقدم النسخ أيضاً (لإعادة النسخ من البداية)"
+            isChecked = toTarget
+            setTextColor(Color.parseColor("#E8EEF6"))
+            buttonTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#2AABEE"))
+        }
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding((22 * dp).toInt(), (8 * dp).toInt(), (22 * dp).toInt(), 0)
+            addView(input)
+            addView(reset)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("حذف كل محتوى $name")
+            .setMessage("سيُحذف كل ما في $chat نهائياً.\nللتأكيد اكتب كلمة «حذف».")
+            .setView(box)
+            .setPositiveButton("حذف الكل") { _, _ ->
+                if (input.text.toString().trim() != "حذف") { toast("لم يتم الحذف: كلمة التأكيد غير صحيحة"); return@setPositiveButton }
+                CopyService.startDelete(this, chat, "", true, reset.isChecked); toast("بدأ حذف كل المحتوى")
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     // ---------------- تحديث الواجهة ----------------
 
     private val emojiPrefix = Regex("^[^\\p{L}\\p{N}#]+")
@@ -537,7 +607,16 @@ class MainActivity : Activity() {
         btnStop.alpha = if (running) 1f else 0.45f
 
         // ---- الأرقام ----
-        if (pg == null || pg.source != c.source) {
+        if (running && CopyService.deleting) {
+            val total = CopyService.delTotal.coerceAtLeast(1)
+            val frac = CopyService.delDone.toDouble() / total
+            tvPercent.text = if (CopyService.delTotal > 0) "${(frac * 100).toInt()}%" else ""
+            bar.indeterminate = CopyService.delTotal == 0L
+            bar.setProgress(frac.toFloat())
+            bar.active = true
+            tvPosition.text = if (CopyService.delTotal > 0) "حذف ${fmtNum(CopyService.delDone)} من ${fmtNum(CopyService.delTotal)}" else "جارِ التحضير للحذف…"
+            tvEta.text = "—"
+        } else if (pg == null || pg.source != c.source) {
             tvPercent.text = ""
             tvPosition.text = if (c.source.isEmpty()) "أدخل القناتين ثم اضغط بدء النسخ" else "لم يبدأ النسخ بعد"
             tvCopied.text = "0"; tvSkipped.text = "—"; tvFailed.text = "0"; tvRemain.text = "—"

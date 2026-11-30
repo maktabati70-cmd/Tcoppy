@@ -32,6 +32,7 @@ class CopyService : Service() {
     companion object {
         const val ACTION_START = "start"
         const val ACTION_STOP = "stop"
+        const val ACTION_DELETE = "delete"
         private const val CHANNEL_ID = "copy_progress"
         private const val NOTIF_ID = 7001
         private const val MAX_LOG = 300
@@ -63,6 +64,41 @@ class CopyService : Service() {
 
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, CopyService::class.java).setAction(ACTION_START))
+        }
+
+        /** حالة الحذف لعرضها في الواجهة */
+        @Volatile var deleting = false
+            private set
+        @Volatile var delDone = 0L
+            private set
+        @Volatile var delTotal = 0L
+            private set
+
+        /** spec: أرقام/روابط/نطاقات، أو all = كل محتوى القناة */
+        fun startDelete(ctx: Context, chat: String, spec: String, all: Boolean, resetProgress: Boolean) {
+            ctx.startForegroundService(Intent(ctx, CopyService::class.java).setAction(ACTION_DELETE)
+                .putExtra("chat", chat).putExtra("spec", spec).putExtra("all", all)
+                .putExtra("reset", resetProgress))
+        }
+
+        /** يحوّل "120-150، t.me/ch/77، 90" إلى قائمة أرقام مرتبة. null = صيغة خاطئة */
+        fun parseSpec(spec: String): List<Long>? {
+            val out = sortedSetOf<Long>()
+            for (raw in spec.split(Regex("[\\s,،]+"))) {
+                val t = raw.trim()
+                if (t.isEmpty()) continue
+                val m = Regex("^(\\d+)-(\\d+)$").find(t)
+                if (m != null) {
+                    val a = m.groupValues[1].toLong(); val b = m.groupValues[2].toLong()
+                    if (a < 1 || b < a || b - a > 100_000) return null
+                    for (i in a..b) out.add(i)
+                } else {
+                    val id = Prefs.parseMessageId(t, -1)
+                    if (id < 1) return null
+                    out.add(id)
+                }
+            }
+            return out.toList()
         }
 
         fun stop(ctx: Context) {
@@ -102,6 +138,16 @@ class CopyService : Service() {
             ACTION_STOP -> {
                 stopRequested = true
                 if (worker?.isAlive != true) finishService()
+            }
+            ACTION_DELETE -> if (!running) {
+                stopRequested = false
+                running = true
+                acquireWakeLock()
+                val chat = intent.getStringExtra("chat") ?: ""
+                val spec = intent.getStringExtra("spec") ?: ""
+                val all = intent.getBooleanExtra("all", false)
+                val reset = intent.getBooleanExtra("reset", false)
+                worker = Thread({ runDelete(chat, spec, all, reset) }, "delete-worker").also { it.start() }
             }
             else -> if (!running) {
                 stopRequested = false
@@ -330,6 +376,112 @@ class CopyService : Service() {
         if (cfg.needsInspect) processPost(from) else fastBatch(from, count)
     } catch (e: IOException) {
         Out.Net(e.message ?: "انقطاع")
+    }
+
+    // =====================================================================
+    //                               الحذف
+    // =====================================================================
+
+    private fun runDelete(chat: String, spec: String, all: Boolean, resetProgress: Boolean) {
+        cfg = Prefs.loadConfig(this)
+        api = TelegramApi(cfg.token)
+        owner = if (cfg.ownerId != 0L) cfg.ownerId.toString() else ""
+        deleting = true; delDone = 0; delTotal = 0
+        @Suppress("UNUSED_VARIABLE") var deleted = 0L
+        var failed = 0L
+        var errorMsg = ""
+        try {
+            val ids: List<Long> = if (all) {
+                // آخر رقم في القناة = رقم رسالة مؤقتة نرسلها الآن ثم نحذفها
+                setStatus("حذف: تحديد حجم القناة…")
+                val t = api.sendMessage(chat, "…", true, parseHtml = false)
+                if (!t.ok) throw IllegalStateException(translate(t.description, "target"))
+                val lastId = (t.result as JSONObject).optLong("message_id")
+                (1..lastId).toList()
+            } else {
+                parseSpec(spec) ?: throw IllegalStateException("صيغة الأرقام غير صحيحة")
+            }
+            // التحقق من صلاحية الحذف قبل البدء
+            val me = api.getMe()
+            val botId = (me.result as? JSONObject)?.optLong("id") ?: 0L
+            val mem = api.getChatMember(chat, botId)
+            val m = mem.result as? JSONObject
+            if (!mem.ok || m == null) throw IllegalStateException(translate(mem.description, "target"))
+            if (m.optString("status") == "administrator" && !m.optBoolean("can_delete_messages", false))
+                throw IllegalStateException("البوت لا يملك صلاحية «حذف الرسائل» في $chat — فعّلها من إعدادات المشرفين")
+
+            delTotal = ids.size.toLong()
+            log("بدء الحذف في $chat")
+
+            var i = 0
+            var zeroBatches = 0
+            while (i < ids.size && !stopRequested) {
+                val batch = ids.subList(i, minOf(i + 100, ids.size))
+                val res = deleteSome(chat, batch)
+                if (res < 0) { errorMsg = lastDeleteError; break }
+                deleted += res
+                failed += batch.size - res
+                zeroBatches = if (res == 0) zeroBatches + 1 else 0
+                if (zeroBatches >= 5) {
+                    errorMsg = "تلجرام يرفض حذف هذه المنشورات. غالباً هي أقدم من 48 ساعة ولا يسمح للبوت بحذفها، احذفها يدوياً من التطبيق"
+                    break
+                }
+                i += batch.size
+                delDone = i.toLong()
+                setStatus("حذف: ${delDone} من ${delTotal}")
+                sleepSec(0.8)
+            }
+        } catch (e: IllegalStateException) {
+            errorMsg = e.message ?: "خطأ"
+        } catch (e: InterruptedException) {
+        } catch (e: Exception) {
+            errorMsg = e.message ?: "خطأ"
+        }
+
+        when {
+            errorMsg.isNotEmpty() -> { log("❌ توقف الحذف: $errorMsg"); setStatus("❌ توقف الحذف — راجع السجل") }
+            stopRequested -> { log("⏸ أوقفت الحذف بعد $delDone من $delTotal"); setStatus("⏸ توقف الحذف") }
+            else -> {
+                log("✅ انتهى الحذف")
+                if (failed > 0) log("ℹ بعض الأرقام كانت فارغة أو لا يمكن حذفها (رسالة إنشاء القناة، أو منشور أقدم من 48 ساعة لا يسمح تلجرام للبوت بحذفه)")
+                setStatus("🏁 انتهى الحذف")
+                if (resetProgress) { Prefs.clearProgress(this); log("تم تصفير تقدم النسخ") }
+            }
+        }
+        report(if (errorMsg.isNotEmpty()) "❌ توقف الحذف:\n$errorMsg" else "🗑 انتهى الحذف في $chat")
+        deleting = false
+        running = false
+        finishService()
+    }
+
+    private var lastDeleteError = ""
+
+    /**
+     * يحذف دفعة. إذا رفض تلجرام الدفعة كاملة (بسبب رسالة لا تُحذف داخلها) نقسمها نصفين.
+     * يعيد عدد الأرقام التي قُبل حذفها، أو -1 عند خطأ يمنع المتابعة.
+     */
+    private fun deleteSome(chat: String, ids: List<Long>): Int {
+        if (stopRequested || ids.isEmpty()) return 0
+        repeat(3) {
+            val r = try { api.deleteMessages(chat, JSONArray(ids)) } catch (e: IOException) {
+                sleepSec(5.0); return@repeat
+            }
+            when {
+                r.ok -> return ids.size
+                r.code == 429 -> sleepSec(r.retryAfter + 1.0)
+                isFatal(r) -> { lastDeleteError = translate(r.description, "target"); return -1 }
+                else -> {
+                    if (ids.size == 1) return 0              // رقم لا يمكن حذفه
+                    val half = ids.size / 2
+                    val a = deleteSome(chat, ids.subList(0, half))
+                    if (a < 0) return -1
+                    val b = deleteSome(chat, ids.subList(half, ids.size))
+                    if (b < 0) return -1
+                    return a + b
+                }
+            }
+        }
+        return 0
     }
 
     // =====================================================================
