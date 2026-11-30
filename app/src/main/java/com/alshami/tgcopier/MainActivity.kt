@@ -269,7 +269,7 @@ class MainActivity : Activity() {
                 val id = Prefs.parseMessageId(input.text.toString(), -1)
                 if (id < 1) { toast("رقم غير صالح"); return@setPositiveButton }
                 val base = if (pg != null && pg.source == c.source && pg.target == c.target) pg
-                           else Progress(c.source, c.target, id, id - 1, 0, 0, 0, System.currentTimeMillis(), false)
+                           else Progress(c.source, c.target, nextId = id, lastFoundId = id - 1)
                 Prefs.saveProgress(this, base.copy(nextId = id, lastFoundId = id - 1, finished = false))
                 CopyService.log("✎ تم تعديل الموضع يدوياً إلى $id")
                 refresh()
