@@ -119,6 +119,10 @@ class CopyService : Service() {
         api = TelegramApi(cfg.token)
         owner = if (cfg.ownerId != 0L) cfg.ownerId.toString() else ""
         peeked.clear()
+        // إذا قصّر المستخدم المدة، لا ننتظر الموعد القديم الأطول
+        val maxMs = (cfg.delaySec * (if (cfg.randomDelay) 1.5 else 1.0) * 1000).toLong()
+        val now = System.currentTimeMillis()
+        if (Prefs.nextAt(this) > now + maxMs) Prefs.setNextAt(this, now + maxMs)
 
         val saved = Prefs.loadProgress(this)
         var pg = if (saved != null && saved.source == cfg.source && saved.target == cfg.target) {
@@ -143,9 +147,7 @@ class CopyService : Service() {
         try {
             // ---------- فحص قبل البدء ----------
             if (cfg.needsInspect) {
-                log("🧠 الوضع الذكي مفعّل (فلترة/تعديل) — رسالة واحدة في كل مرة")
-                if (owner.isEmpty()) throw IllegalStateException(
-                    "الفلاتر وتعديل النص تحتاج معرّفك (قسم حساب المالك)")
+                log("🧠 الوضع الذكي: قراءة كل منشور قبل نسخه (يحافظ على الألبومات)")
                 val r = api.getChat(owner)
                 if (!r.ok) throw IllegalStateException(
                     "لا يمكن الوصول لمحادثتك مع البوت — افتح البوت واضغط Start ثم أعد المحاولة")
@@ -154,6 +156,7 @@ class CopyService : Service() {
 
             loop@ while (!stopRequested) {
                 if (!waitSchedule()) break@loop
+                if (!waitGap()) break@loop
 
                 // ---------- وضع المراقبة ----------
                 if (watching) {
@@ -178,7 +181,7 @@ class CopyService : Service() {
                             }
                         }
                     }
-                    sleepSec(if (found) nextDelay() else cfg.watchEverySec.coerceAtLeast(10).toDouble())
+                    if (found) setGap() else sleepSec(60.0)
                     continue@loop
                 }
 
@@ -244,7 +247,7 @@ class CopyService : Service() {
                             }
                             break@loop
                         }
-                        sleepSec(if (o.sent) nextDelay() else 0.3)
+                        if (o.sent) setGap() else sleepSec(0.3)
                     }
                 }
             }
@@ -326,7 +329,7 @@ class CopyService : Service() {
     private fun inspect(id: Long): Pair<Out?, JSONObject?> {
         if (peeked.containsKey(id)) return null to peeked.remove(id)
         val r = api.forwardOne(owner, cfg.source, id)
-        classify(r)?.let { return it to null }
+        classify(r, "source")?.let { return it to null }
         if (r.ok) {
             val m = r.result as JSONObject
             try { api.deleteMessage(owner, m.getLong("message_id")) } catch (_: Exception) {}
@@ -510,8 +513,33 @@ class CopyService : Service() {
         return false
     }
 
+    /** بعد كل منشور: يحدد موعد المنشور التالي ويحفظه (يبقى محفوظاً حتى بعد الإيقاف) */
+    private fun setGap() {
+        val ms = (nextDelay() * 1000).toLong()
+        Prefs.setNextAt(this, System.currentTimeMillis() + ms)
+        if (ms >= 1000) log("⏳ المنشور التالي بعد ${fmtLeft(ms)}")
+    }
+
+    /** ينتظر حتى يحين موعد المنشور التالي مع عدّ تنازلي. يعيد false عند الإيقاف */
+    private fun waitGap(): Boolean {
+        while (!stopRequested) {
+            val left = Prefs.nextAt(this) - System.currentTimeMillis()
+            if (left <= 0) return true
+            setStatus("⏳ المنشور التالي بعد ${fmtLeft(left)}")
+            sleepSec(minOf(1.0, left / 1000.0))
+        }
+        return false
+    }
+
+    private fun fmtLeft(ms: Long): String {
+        val t = (ms + 999) / 1000
+        val h = t / 3600; val m = (t % 3600) / 60; val sec = t % 60
+        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+               else String.format(Locale.US, "%02d:%02d", m, sec)
+    }
+
     private fun nextDelay(): Double =
-        if (cfg.delayMaxSec > cfg.delaySec) cfg.delaySec + Random.nextDouble() * (cfg.delayMaxSec - cfg.delaySec)
+        if (cfg.randomDelay) cfg.delaySec * (0.5 + Random.nextDouble())   // بين نصف المدة ومرة ونصف
         else cfg.delaySec
 
     private fun sleepSec(sec: Double) {
@@ -582,10 +610,11 @@ class CopyService : Service() {
     //                            تصنيف الأخطاء
     // =====================================================================
 
-    private fun classify(r: ApiResult): Out? = when {
+    /** where: "source" قراءة من الأصلية، "target" إرسال للهدف، "copy" نسخ بينهما (غير محدد) */
+    private fun classify(r: ApiResult, where: String = "copy"): Out? = when {
         r.ok -> null
         r.code == 429 -> Out.Rate(r.retryAfter)
-        isFatal(r) -> Out.Fatal(translate(r.description))
+        isFatal(r) -> Out.Fatal(translate(r.description, where))
         else -> null
     }
 
@@ -606,18 +635,25 @@ class CopyService : Service() {
                 d.contains("protected")
     }
 
-    private fun translate(d: String): String {
+    private fun translate(d: String, where: String): String {
         val l = d.lowercase()
-        return when {
+        val chatName = when (where) {
+            "source" -> "القناة الأصلية"
+            "target" -> "القناة الهدف"
+            else -> "القناة الأصلية أو الهدف"
+        }
+        val ar = when {
             l.contains("unauthorized") -> "التوكن غير صحيح"
             l.contains("blocked") -> "أنت حظرت البوت — افتحه واضغط Start"
-            l.contains("chat not found") -> "القناة غير موجودة أو البوت ليس عضواً فيها"
+            l.contains("chat not found") -> "لم يتم العثور على $chatName — تأكد من المعرّف وأن البوت مشرف فيها"
             l.contains("not enough rights") || l.contains("have no rights") || l.contains("admin_required") ->
-                "البوت لا يملك صلاحية النشر في القناة الهدف"
-            l.contains("kicked") -> "تم طرد البوت من القناة"
+                "البوت لا يملك الصلاحية في $chatName — تأكد أنه مشرف فيها"
+            l.contains("not a member") -> "البوت ليس عضواً في $chatName — أضفه مشرفاً"
+            l.contains("kicked") -> "تم طرد البوت من $chatName"
             l.contains("protected") -> "القناة الأصلية تمنع النسخ (محتوى محمي) — أوقف الحماية من إعداداتها"
-            else -> d
+            else -> "خطأ من تلجرام"
         }
+        return "$ar\n(رد تلجرام: $d)"
     }
 
     private fun rangeText(from: Long, count: Int) =

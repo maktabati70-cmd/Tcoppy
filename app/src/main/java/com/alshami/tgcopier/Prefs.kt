@@ -19,7 +19,9 @@ data class CopyConfig(
     val missingLimit: Int = 50,
     // التوقيت
     val delaySec: Double = 3.0,      // أقل انتظار
-    val delayMaxSec: Double = 0.0,   // أكثر انتظار (0 = ثابت)
+    val delayMaxSec: Double = 0.0,   // غير مستخدم حالياً
+    val randomDelay: Boolean = false, // انتظار عشوائي حول المدة المحددة
+    val delayUnit: Int = 0,          // وحدة العرض: 0 ثانية، 1 دقيقة، 2 ساعة
     val batch: Int = 1,
     val dailyLimit: Int = 0,         // 0 = بلا حد
     val hoursOn: Boolean = false,
@@ -52,10 +54,13 @@ data class CopyConfig(
     val reportEvery: Int = 0,        // 0 = عند الانتهاء والخطأ فقط
     val commandsOn: Boolean = true
 ) {
-    /** هل نحتاج قراءة محتوى كل رسالة قبل إرسالها؟ */
-    val needsInspect: Boolean
+    /** الوضع الذكي يعمل دائماً عند وجود معرّف المالك (يحافظ على الألبومات ويتيح الفلاتر) */
+    val needsInspect: Boolean get() = ownerId != 0L
+
+    /** هل فعّل المستخدم فلتراً أو تعديلاً (يتطلب معرّف المالك) */
+    val usesFilters: Boolean
         get() = !(typeText && typePhoto && typeVideo && typeFile && typeAudio && typeOther) ||
-                includeWords.isNotBlank() || excludeWords.isNotBlank() || skipWithButtons ||
+                excludeWords.isNotBlank() ||
                 (!forward && (replacements.isNotBlank() || removeLinks || removeMentions ||
                         removeButtons || signature.isNotBlank()))
 }
@@ -83,7 +88,7 @@ object Prefs {
             .putString("token", c.token).putString("source", c.source).putString("target", c.target)
             .putLong("ownerId", c.ownerId)
             .putLong("startId", c.startId).putLong("endId", c.endId).putInt("missingLimit", c.missingLimit)
-            .putString("delaySec", c.delaySec.toString()).putString("delayMaxSec", c.delayMaxSec.toString())
+            .putString("delaySec", c.delaySec.toString()).putString("delayMaxSec", c.delayMaxSec.toString()).putBoolean("randomDelay", c.randomDelay).putInt("delayUnit", c.delayUnit)
             .putInt("batch", c.batch).putInt("dailyLimit", c.dailyLimit)
             .putBoolean("hoursOn", c.hoursOn).putInt("hourFrom", c.hourFrom).putInt("hourTo", c.hourTo)
             .putBoolean("forward", c.forward).putBoolean("removeCaption", c.removeCaption)
@@ -112,6 +117,8 @@ object Prefs {
             missingLimit = p.getInt("missingLimit", d.missingLimit),
             delaySec = s("delaySec", "3").toDoubleOrNull() ?: 3.0,
             delayMaxSec = s("delayMaxSec", "0").toDoubleOrNull() ?: 0.0,
+            randomDelay = p.getBoolean("randomDelay", false),
+            delayUnit = p.getInt("delayUnit", 0),
             batch = p.getInt("batch", d.batch), dailyLimit = p.getInt("dailyLimit", 0),
             hoursOn = p.getBoolean("hoursOn", false), hourFrom = p.getInt("hourFrom", 8),
             hourTo = p.getInt("hourTo", 23),
@@ -157,8 +164,13 @@ object Prefs {
         val e = sp(ctx).edit()
         listOf("pg_source", "pg_target", "pg_next", "pg_lastFound", "pg_copied", "pg_skipped",
             "pg_filtered", "pg_failed", "pg_startedAt", "pg_finished").forEach { e.remove(it) }
+        e.remove("next_at")
         e.apply()
     }
+
+    // ---------- موعد المنشور التالي ----------
+    fun nextAt(ctx: Context): Long = sp(ctx).getLong("next_at", 0)
+    fun setNextAt(ctx: Context, t: Long) { sp(ctx).edit().putLong("next_at", t).apply() }
 
     // ---------- عدّاد اليوم (للحد اليومي) ----------
     private fun todayKey() = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
