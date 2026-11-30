@@ -147,7 +147,7 @@ class CopyService : Service() {
         var watching = false
         var netRetries = 0
         var lastReportAt = pg.copied
-        var noProbeBefore = 0L      // لا نعيد الفحص الجماعي داخل نطاق عرفنا أن فيه رسائل
+        var jumpedTo = -1L          // آخر رقم قفزنا إليه بالبحث السريع (لا نعيد فحصه)
 
         try {
             // ---------- فحص قبل البدء ----------
@@ -164,12 +164,20 @@ class CopyService : Service() {
             val minEnd = (sc.result as? JSONObject)?.optJSONObject("pinned_message")?.optLong("message_id") ?: 0L
             if (cfg.commandsOn && owner.isNotEmpty()) startPoller()
 
-            // تقدير عدد منشورات المصدر مرة كل 6 ساعات (لعرض المتبقي والوقت المتوقع)
-            if (cfg.needsInspect && cfg.endId == 0L && Prefs.srcLastAge(this, cfg.source) > 6 * 3600_000L) {
-                setStatus("جارِ تقدير حجم القناة…")
-                val est = estimateLast(pg.nextId, minEnd)
-                Prefs.setSrcLast(this, cfg.source, est, stamp = true)
-                log("آخر منشور في المصدر تقريباً: #$est")
+            // ---------- فحص سريع للمصدر: أول منشور، آخر منشور، وعدد المنشورات الفعلي ----------
+            if (cfg.needsInspect) {
+                val sr = scanSource(pg.nextId, minEnd)
+                if (sr != null) {
+                    if (sr.first > pg.nextId) {
+                        log("تم تحديد أول منشور في القناة")
+                        pg = pg.copy(skipped = pg.skipped + (sr.first - pg.nextId), nextId = sr.first)
+                        Prefs.saveProgress(this, pg); current = pg
+                    }
+                    Prefs.setSrcLast(this, cfg.source, sr.last, stamp = true)
+                    Prefs.setScan(this, cfg.source, sr.total, sr.exact,
+                        baseDone = pg.copied + pg.filtered + pg.failed)
+                    log("نتيجة الفحص: ${if (sr.exact) "" else "نحو "}${sr.total} منشور للنسخ")
+                } else log("لم يُعثر على منشورات للنسخ")
             }
 
             loop@ while (!stopRequested) {
@@ -205,7 +213,7 @@ class CopyService : Service() {
 
                 // ---------- اكتمال النطاق المحدد ----------
                 if (cfg.endId > 0 && pg.nextId > cfg.endId) {
-                    log("🏁 اكتمل النسخ حتى الرسالة ${cfg.endId}")
+                    log("🏁 اكتمل النسخ حتى نقطة التوقف المحددة")
                     pg = pg.copy(finished = true); Prefs.saveProgress(this, pg); current = pg
                     if (cfg.watch) { report("🏁 اكتمل النسخ، وبدأت مراقبة الجديد.\n" + summary(pg)); watching = true; continue@loop }
                     break@loop
@@ -215,14 +223,18 @@ class CopyService : Service() {
                 var count = if (cfg.needsInspect) 1 else cfg.batch.coerceIn(1, 100)
                 if (cfg.endId > 0) count = minOf(count.toLong(), cfg.endId - from + 1).toInt()
                 if (cfg.dailyLimit > 0) count = minOf(count, (cfg.dailyLimit - Prefs.todayCount(this)).coerceAtLeast(1))
-                setStatus(if (missingStreak > 0) "🔎 بحث عن المنشور التالي… #$from" else "📤 نسخ ${rangeText(from, count)}")
+                setStatus(if (missingStreak > 0) "البحث عن المنشور التالي…" else "نشر المنشور ${postNo()}")
 
                 var outcome: Out? = null
-                if (cfg.needsInspect && missingStreak >= 3 && from >= noProbeBefore) {
+                if (cfg.needsInspect && missingStreak >= 1 && from != jumpedTo) {
                     val span = if (cfg.endId > 0) minOf(100L, cfg.endId - from + 1).toInt() else 100
-                    val n = countExisting(from, span)
-                    if (n == 0) outcome = Out.Done(missing = span, next = from + span)
-                    else if (n > 0) noProbeBefore = from + span
+                    setStatus("البحث عن المنشور التالي…")
+                    val f = firstExisting(from, span)
+                    when {
+                        f == -1L -> outcome = Out.Done(missing = span, next = from + span)
+                        f > from -> { outcome = Out.Done(missing = (f - from).toInt(), next = f); jumpedTo = f }
+                        // f == from أو غير معروف: نتابع بالطريقة العادية
+                    }
                 }
 
                 when (val o = outcome ?: step(from, count)) {
@@ -236,7 +248,7 @@ class CopyService : Service() {
                         if (netRetries >= 5) {
                             pg = pg.copy(failed = pg.failed + count, nextId = from + count)
                             Prefs.saveProgress(this, pg); current = pg
-                            log("⛔ تخطّي ${rangeText(from, count)} بعد 5 محاولات")
+                            log("⛔ تعذّر نشر منشور بعد 5 محاولات، تم الانتقال للتالي")
                             netRetries = 0
                         } else sleepSec(10.0)
                         continue@loop
@@ -250,13 +262,7 @@ class CopyService : Service() {
                         netRetries = 0
                         pg = apply(pg, o)
                         Prefs.addToday(this, o.copied)
-                        if (o.lastFound >= 0 && missingStreak > 0) {
-                            val parts = ArrayList<String>()
-                            if (skipSys > 0) parts.add("$skipSys رسالة نظام")
-                            if (missingStreak - skipSys > 0) parts.add("${missingStreak - skipSys} محذوفة")
-                            log("تخطّي $missingStreak رقم قبل #$from (${parts.joinToString("، ")})")
-                            skipSys = 0
-                        }
+                        if (o.lastFound >= 0) skipSys = 0
                         missingStreak = if (o.lastFound >= 0) 0 else missingStreak + (o.next - from).toInt()
                         Prefs.saveProgress(this, pg); current = pg
                         if (pg.nextId > Prefs.srcLast(this, cfg.source)) Prefs.setSrcLast(this, cfg.source, pg.nextId)
@@ -269,7 +275,7 @@ class CopyService : Service() {
 
                         // ---------- اكتشاف نهاية القناة ----------
                         if (cfg.endId == 0L && missingStreak >= cfg.missingLimit && pg.nextId > minEnd) {
-                            log("🏁 لا رسائل بعد #${pg.lastFoundId} — على الأغلب هذه نهاية القناة")
+                            log("🏁 وصل النسخ إلى آخر منشور في القناة")
                             pg = pg.copy(nextId = pg.lastFoundId + 1,
                                 skipped = maxOf(0, pg.skipped - missingStreak), finished = true)
                             Prefs.saveProgress(this, pg); current = pg
@@ -338,8 +344,7 @@ class CopyService : Service() {
         return when {
             r.ok -> {
                 val n = (r.result as? JSONArray)?.length() ?: 0
-                if (n > 0) log("✅ ${rangeText(from, count)} ← نُسخ $n" +
-                        if (n < count) " (تخطّي ${count - n} غير موجودة)" else "")
+                if (n > 0) log("✅ نُشر المنشور ${postNo(n.toLong())}")
                 val lastFound = when {
                     n == 0 -> -1L
                     n >= count -> next - 1
@@ -349,7 +354,7 @@ class CopyService : Service() {
             }
             isMissing(r) -> Out.Done(missing = count, next = next)
             else -> {
-                log("⚠ ${rangeText(from, count)}: ${r.description} — تم التخطّي")
+                log("⚠ تعذّر نشر منشور: ${r.description}")
                 Out.Done(failed = count, next = next)
             }
         }
@@ -373,7 +378,7 @@ class CopyService : Service() {
             if (r.description.contains("can't be", true)) skipSys++
             return null to null
         }
-        log("⚠ #$id: ${r.description}")
+        log("⚠ تعذّر قراءة منشور: ${r.description}")
         return Out.Done(failed = 1, next = id + 1, lastFound = id) to null
     }
 
@@ -401,11 +406,11 @@ class CopyService : Service() {
             }
         }
         val next = ids.last() + 1
-        val label = if (ids.size == 1) "#$id" else "#$id–#${ids.last()} (ألبوم ${ids.size})"
+        val album = if (ids.size > 1) " (ألبوم ${ids.size})" else ""
 
         // ----- الفلترة -----
         Content.filterReason(post, cfg)?.let { reason ->
-            log("⏭ $label: $reason")
+            log("⏭ استُبعد منشور$album: $reason")
             return Out.Done(filtered = ids.size, next = next, lastFound = ids.last())
         }
 
@@ -414,42 +419,70 @@ class CopyService : Service() {
             cfg.forward -> api.copyBatch(cfg.target, cfg.source, ids, true, cfg.silent, false)
             post.size > 1 -> sendAlbum(post, ids)
             else -> sendSingle(post[0], id) ?: run {
-                log("⏭ $label: أصبح فارغاً بعد التعديل")
+                log("⏭ استُبعد منشور: أصبح فارغاً بعد التعديل")
                 return Out.Done(filtered = 1, next = next, lastFound = id)
             }
         }
         classify(r)?.let { return it }
         return if (r.ok) {
-            log("✅ $label")
+            log("✅ نُشر المنشور ${postNo(ids.size.toLong())}$album")
             Out.Done(copied = ids.size, next = next, lastFound = ids.last(), sent = true)
         } else {
-            log("⚠ $label: ${r.description}")
+            log("⚠ تعذّر نشر منشور$album: ${r.description}")
             Out.Done(failed = ids.size, next = next, lastFound = ids.last())
         }
     }
 
     /**
-     * يعدّ الرسائل الموجودة في نطاق بتحويلها دفعة واحدة لمحادثة المالك ثم حذفها.
-     * يعيد العدد، أو -1 عند خطأ (فنعود للطريقة العادية).
+     * يفحص نطاقاً بتحويله دفعة واحدة لمحادثة المالك ثم حذف ما وصل.
+     * 0 = فارغ تماماً، 1 = فيه منشورات، 2 = فيه رسالة نظام (قد يكون فيه منشورات)، -1 = غير معروف
      */
-    private fun countExisting(from: Long, span: Int): Int = try {
-        val ids = (0 until span).map { from + it }
-        val r = api.copyBatch(owner, cfg.source, ids, true, true, false)
-        when {
-            r.ok -> {
-                val arr = r.result as? JSONArray
-                val n = arr?.length() ?: 0
-                if (n > 0) {
+    private fun check(from: Long, span: Int): Int {
+        repeat(3) {
+            val r = try {
+                api.copyBatch(owner, cfg.source, (0 until span).map { from + it }, true, true, false)
+            } catch (e: IOException) { return -1 }
+            when {
+                r.ok -> {
+                    val arr = r.result as? JSONArray
+                    val n = arr?.length() ?: 0
+                    if (n == 0) return 0
                     val del = JSONArray()
                     for (i in 0 until n) del.put(arr!!.getJSONObject(i).optLong("message_id"))
                     try { api.deleteMessages(owner, del) } catch (_: Exception) {}
+                    return 1
                 }
-                n
+                r.code == 429 -> sleepSec(r.retryAfter + 1.0)
+                isEmptyRange(r) -> return 0
+                r.description.contains("can't be", true) -> return 2
+                else -> return -1
             }
-            isEmptyRange(r) -> 0
-            else -> -1          // أي رد آخر (مثل رسالة نظام داخل النطاق): لا نتخطى، نفحص واحدة واحدة
         }
-    } catch (e: IOException) { -1 }
+        return -1
+    }
+
+    /**
+     * أول رقم فيه منشور حقيقي داخل [from, from+span) بالتنصيف المتكرر.
+     * يعيد الرقم، أو -1 إن كان النطاق كله فارغاً، أو -2 إن تعذّر التحديد.
+     */
+    private fun firstExisting(from: Long, span: Int): Long {
+        if (stopRequested) return -2
+        val c = check(from, span)
+        return when (c) {
+            0 -> -1
+            -1 -> -2
+            else -> {
+                if (span == 1) {
+                    // رقم واحد: 1 = منشور حقيقي، 2 = رسالة نظام لا تُنسخ
+                    if (c == 1) from else { skipSys++; -1 }
+                } else {
+                    val half = span / 2
+                    val left = firstExisting(from, half)
+                    if (left != -1L) left else firstExisting(from + half, span - half)
+                }
+            }
+        }
+    }
 
     /** رد يؤكد أن النطاق كله فارغ فعلاً (وليس رفضاً بسبب رسالة نظام) */
     private fun isEmptyRange(r: ApiResult): Boolean {
@@ -459,15 +492,112 @@ class CopyService : Service() {
                  d.contains("message to forward not found"))
     }
 
-    // ---------------- تقدير آخر منشور في المصدر (لحساب المتبقي) ----------------
+    // ---------------- فحص المصدر وعدّ منشوراته ----------------
+
+    private class ScanResult(val first: Long, val last: Long, val total: Long, val exact: Boolean)
+
+    /** عدد المنشورات القابلة للنسخ في نطاق، بالتنصيف عند وجود رسالة نظام. -1 = غير معروف */
+    private fun countRange(from: Long, span: Int): Int {
+        if (stopRequested) return -1
+        repeat(3) {
+            val r = try {
+                api.copyBatch(owner, cfg.source, (0 until span).map { from + it }, true, true, false)
+            } catch (e: IOException) { return -1 }
+            when {
+                r.ok -> {
+                    val arr = r.result as? JSONArray
+                    val n = arr?.length() ?: 0
+                    if (n > 0) {
+                        val del = JSONArray()
+                        for (i in 0 until n) del.put(arr!!.getJSONObject(i).optLong("message_id"))
+                        try { api.deleteMessages(owner, del) } catch (_: Exception) {}
+                    }
+                    return n
+                }
+                r.code == 429 -> sleepSec(r.retryAfter + 1.0)
+                isEmptyRange(r) -> return 0
+                r.description.contains("can't be", true) -> {
+                    if (span == 1) return 0                 // رسالة نظام
+                    val half = span / 2
+                    val a = countRange(from, half)
+                    val b = countRange(from + half, span - half)
+                    return if (a < 0 || b < 0) -1 else a + b
+                }
+                else -> return -1
+            }
+        }
+        return -1
+    }
+
+    /**
+     * فحص سريع قبل النسخ:
+     * 1) أول منشور حقيقي (بالتنصيف)  2) آخر منشور (قفزات مضاعفة ثم تنصيف)
+     * 3) عدد المنشورات: عدّ دقيق حتى 3000 رقم، وتقدير بالعيّنات لما هو أكبر.
+     */
+    private fun scanSource(fromId: Long, minEnd: Long): ScanResult? {
+        setStatus("فحص القناة: البحث عن أول منشور…")
+        var first = -1L
+        var a = fromId
+        for (i in 0 until 60) {                          // حتى 6000 رقم فارغ في البداية
+            if (stopRequested) return null
+            val f = firstExisting(a, 100)
+            if (f >= 0) { first = f; break }
+            if (f == -2L) return null
+            a += 100
+        }
+        if (first < 0) return null
+
+        setStatus("فحص القناة: البحث عن آخر منشور…")
+        var last = if (cfg.endId > 0) cfg.endId else estimateLast(first, minEnd)
+        if (last < first) last = first
+        val span = last - first + 1
+
+        if (span <= 3000) {
+            var total = 0L
+            var x = first
+            while (x <= last + if (cfg.endId > 0) 0 else 30) {
+                if (stopRequested) return null
+                val n = minOf(100L, (if (cfg.endId > 0) cfg.endId else last + 30) - x + 1).toInt()
+                if (n <= 0) break
+                val c = countRange(x, n)
+                if (c < 0) return ScanResult(first, last, sample(first, last), false)
+                total += c
+                setStatus("فحص القناة: وُجد $total منشور حتى الآن…")
+                x += n
+                sleepSec(0.6)
+            }
+            return ScanResult(first, last, total, true)
+        }
+        return ScanResult(first, last, sample(first, last), false)
+    }
+
+    /** تقدير عدد المنشورات بعيّنات موزعة على المدى */
+    private fun sample(first: Long, last: Long): Long {
+        val span = last - first + 1
+        val k = 15
+        val w = 20
+        var seen = 0L
+        var checked = 0L
+        for (i in 0 until k) {
+            if (stopRequested) break
+            val at = first + (span - w).coerceAtLeast(0) * i / (k - 1)
+            setStatus("فحص القناة: تقدير العدد ${i + 1}/$k…")
+            val c = countRange(at, w)
+            if (c >= 0) { seen += c; checked += w }
+            sleepSec(0.5)
+        }
+        return if (checked == 0L) span else (span.toDouble() * seen / checked).toLong()
+    }
+
+    // ---------------- تقدير آخر منشور في المصدر ----------------
 
     /** هل يوجد منشور في 30 رقماً تبدأ من [from]؟ null = غير معروف */
     private fun hasNear(from: Long): Boolean? {
         for (k in 0 until 3) {
-            val start = from + k * 10
-            val n = countExisting(start, 10)
-            if (n < 0) return null
-            if (n > 0) return true
+            when (check(from + k * 10, 10)) {
+                -1 -> return null
+                1, 2 -> return true
+            }
             sleepSec(0.4)
         }
         return false
@@ -658,9 +788,12 @@ class CopyService : Service() {
     // =====================================================================
 
     private fun summary(pg: Progress): String {
-        val range = if (cfg.endId > 0) " من ${cfg.endId}" else ""
-        return "📍 الموضع: ${pg.nextId}$range\n✅ نُسخ: ${pg.copied}\n⏭ مستبعد بالفلاتر: ${pg.filtered}\n" +
-               "🕳 غير موجود: ${pg.skipped}\n❌ فشل: ${pg.failed}\n📅 اليوم: ${Prefs.todayCount(this)}" +
+        val sc = Prefs.scan(this, cfg.source)
+        val total = if (sc != null) " من ${if (sc.exact) "" else "~"}${sc.baseDone + sc.total}" else ""
+        return "✅ نُسخ: ${pg.copied}$total\n" +
+               (if (pg.filtered > 0) "⏭ مستبعد بالفلاتر: ${pg.filtered}\n" else "") +
+               (if (pg.failed > 0) "❌ فشل: ${pg.failed}\n" else "") +
+               "📅 اليوم: ${Prefs.todayCount(this)}" +
                (if (cfg.dailyLimit > 0) " / ${cfg.dailyLimit}" else "") +
                "\n🔁 ${cfg.source} ← ${cfg.target}"
     }
@@ -759,6 +892,14 @@ class CopyService : Service() {
         return "$ar\n(رد تلجرام: $d)"
     }
 
+    /** ترقيم المنشورات الحقيقية فقط: "12 من 125" */
+    private fun postNo(extra: Long = 1): String {
+        val p = current ?: return ""
+        val n = p.copied + p.filtered + p.failed + extra
+        val sc = Prefs.scan(this, cfg.source)
+        return if (sc != null) "$n من ${if (sc.exact) "" else "~"}${maxOf(sc.baseDone + sc.total, n)}" else "$n"
+    }
+
     private fun rangeText(from: Long, count: Int) =
         if (count == 1) "#$from" else "#$from–#${from + count - 1}"
 
@@ -796,8 +937,7 @@ class CopyService : Service() {
     }
 
     private fun updateNotification(pg: Progress) {
-        val text = if (cfg.endId > 0) "الموضع ${pg.nextId} من ${cfg.endId} • نُسخ ${pg.copied}"
-                   else "الموضع ${pg.nextId} • نُسخ ${pg.copied}"
+        val text = "نُسخ ${postNo(0)} منشور"
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
     }
 

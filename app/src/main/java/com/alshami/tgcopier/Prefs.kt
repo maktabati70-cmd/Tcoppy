@@ -165,6 +165,8 @@ object Prefs {
         listOf("pg_source", "pg_target", "pg_next", "pg_lastFound", "pg_copied", "pg_skipped",
             "pg_filtered", "pg_failed", "pg_startedAt", "pg_finished").forEach { e.remove(it) }
         e.remove("next_at")
+        listOf("scan_for", "scan_total", "scan_exact", "scan_base",
+            "srcLast", "srcLast_for", "srcLast_at").forEach { e.remove(it) }
         e.apply()
     }
 
@@ -183,6 +185,20 @@ object Prefs {
         val e = sp(ctx).edit().putLong("srcLast", id).putString("srcLast_for", src)
         if (stamp) e.putLong("srcLast_at", System.currentTimeMillis())
         e.apply()
+    }
+
+    // ---------- نتيجة فحص المصدر ----------
+    class Scan(val total: Long, val exact: Boolean, val baseDone: Long)
+
+    fun setScan(ctx: Context, src: String, total: Long, exact: Boolean, baseDone: Long) {
+        sp(ctx).edit().putString("scan_for", src).putLong("scan_total", total)
+            .putBoolean("scan_exact", exact).putLong("scan_base", baseDone).apply()
+    }
+
+    fun scan(ctx: Context, src: String): Scan? {
+        val p = sp(ctx)
+        if (p.getString("scan_for", "") != src || !p.contains("scan_total")) return null
+        return Scan(p.getLong("scan_total", 0), p.getBoolean("scan_exact", false), p.getLong("scan_base", 0))
     }
 
     // ---------- موعد المنشور التالي ----------

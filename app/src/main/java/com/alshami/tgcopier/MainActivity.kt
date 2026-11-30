@@ -283,9 +283,9 @@ class MainActivity : Activity() {
         }
         val b = AlertDialog.Builder(this).setTitle("بدء النسخ")
         if (canResume) {
-            b.setMessage("$head\n\nتوقف النسخ السابق عند المنشور ${pg!!.nextId - 1} (نُسخ ${pg.copied}).\n" +
+            b.setMessage("$head\n\nتوقف النسخ السابق بعد نسخ ${pg!!.copied} منشور.\n" +
                     "هل تكمل من حيث توقف، أم تبدأ من جديد من $from؟$note")
-                .setPositiveButton("أكمل من ${pg.nextId}") { _, _ -> CopyService.start(this); toast("استئناف النسخ") }
+                .setPositiveButton("أكمل النسخ") { _, _ -> CopyService.start(this); toast("استئناف النسخ") }
                 .setNeutralButton("من جديد") { _, _ -> startFresh() }
                 .setNegativeButton("إلغاء", null)
         } else {
@@ -377,11 +377,10 @@ class MainActivity : Activity() {
                                 val del = JSONArray()
                                 for (i in 0 until n) del.put(arr!!.getJSONObject(i).optLong("message_id"))
                                 try { api.deleteMessages(c.ownerId.toString(), del) } catch (_: Exception) {}
-                                out.append("   ✅ القراءة تعمل: وُجد $n منشور بين #${c.startId} و#${c.startId + 99}\n")
-                            } else out.append("   ⚠ لا منشورات بين #${c.startId} و#${c.startId + 99}، سيتخطاها التطبيق\n")
+                                out.append("   ✅ القراءة منها تعمل\n")
+                            } else out.append("   ✅ الوصول يعمل\n")
                         } else if (d.contains("no messages") || (d.contains("not found") && !d.contains("chat not found"))) {
-                            out.append("   ⚠ لا منشورات بين #${c.startId} و#${c.startId + 99} (محذوفة أو رسائل نظام).\n" +
-                                       "   الوصول يعمل، والتطبيق سيتخطاها تلقائياً.\n")
+                            out.append("   ✅ الوصول يعمل\n")
                         } else if (d.contains("can't be")) {
                             out.append("   ✅ الوصول يعمل (بداية النطاق فيها رسائل نظام تُتخطّى تلقائياً)\n")
                         } else {
@@ -523,7 +522,7 @@ class MainActivity : Activity() {
             error -> clean
             pg == null -> "جاهز للبدء"
             pg.finished -> "اكتمل النسخ"
-            else -> "متوقف عند المنشور ${pg.nextId}"
+            else -> "متوقف بعد نسخ ${pg.copied} منشور"
         }
         setDot(when {
             error -> "#EF5350"
@@ -541,24 +540,40 @@ class MainActivity : Activity() {
         if (pg == null || pg.source != c.source) {
             tvPercent.text = ""
             tvPosition.text = if (c.source.isEmpty()) "أدخل القناتين ثم اضغط بدء النسخ" else "لم يبدأ النسخ بعد"
-            tvCopied.text = "0"; tvSkipped.text = "0"; tvFailed.text = "0"; tvRemain.text = "—"
+            tvCopied.text = "0"; tvSkipped.text = "—"; tvFailed.text = "0"; tvRemain.text = "—"
             tvEta.text = "—"
             bar.indeterminate = false; bar.active = false; bar.setProgress(0f)
         } else {
             val last = if (c.endId > 0) c.endId else Prefs.srcLast(this, c.source)
             val base = c.startId
             tvCopied.text = fmtNum(pg.copied)
-            tvSkipped.text = fmtNum(pg.filtered + pg.skipped)
+            tvSkipped.text = "—"
             tvFailed.text = fmtNum(pg.failed)
 
-            if (last > 0 && last >= base) {
+            val scan = Prefs.scan(this, c.source)
+            val doneNow = pg.copied + pg.filtered + pg.failed
+            if (scan != null) {
+                // أرقام فعلية من فحص القناة
+                val grand = (scan.baseDone + scan.total).coerceAtLeast(doneNow).coerceAtLeast(1)
+                val remain = if (pg.finished && !running) 0L else (grand - doneNow).coerceAtLeast(0)
+                val frac = doneNow.toDouble() / grand
+                val approx = if (scan.exact) "" else "~"
+                tvPercent.text = "${(frac * 100).toInt()}%"
+                bar.indeterminate = false
+                bar.setProgress(frac.toFloat())
+                tvSkipped.text = approx + fmtNum(grand)
+                tvPosition.text = "تم $doneNow من $approx$grand منشور" +
+                        (if (pg.filtered > 0) "  ·  مستبعد بالفلاتر ${pg.filtered}" else "")
+                tvRemain.text = approx + fmtNum(remain)
+                tvEta.text = etaText(c, remain)
+            } else if (last > 0 && last >= base) {
                 val total = (last - base + 1).toDouble()
                 val doneIds = (pg.nextId - base).coerceIn(0, last - base + 1)
                 val frac = if (pg.finished && c.endId == 0L) 1.0 else doneIds / total
                 tvPercent.text = "${(frac * 100).toInt()}%"
                 bar.indeterminate = false
                 bar.setProgress(frac.toFloat())
-                tvPosition.text = "المنشور #${pg.nextId - 1} من " + (if (c.endId > 0) "#$last" else "نحو #$last")
+                tvPosition.text = "تم نسخ ${pg.copied} منشور"
 
                 // كثافة المنشورات الفعلية بين الأرقام (لاستبعاد المحذوف من التقدير)
                 val found = pg.copied + pg.filtered + pg.failed
@@ -570,9 +585,13 @@ class MainActivity : Activity() {
                 tvPercent.text = ""
                 bar.indeterminate = running
                 if (!running) bar.setProgress(if (pg.finished) 1f else 0f)
-                tvPosition.text = "المنشور الحالي #${pg.nextId - 1}"
+                tvPosition.text = "تم نسخ ${pg.copied} منشور"
                 tvRemain.text = "—"
-                tvEta.text = if (c.ownerId == 0L) "أدخل معرّفك أو حدّد نقطة التوقف" else "يُحسب بعد البدء"
+                tvEta.text = when {
+                    running && raw.contains("فحص") -> "جارِ فحص القناة…"
+                    c.ownerId == 0L -> "أدخل معرّفك أو حدّد نقطة التوقف"
+                    else -> "يُحسب عند البدء"
+                }
             }
             bar.active = running && !waiting
         }
@@ -588,7 +607,7 @@ class MainActivity : Activity() {
 
     /** الوقت المتوقع للانتهاء بناءً على السرعة الفعلية أو المدة المحددة */
     private fun etaText(c: CopyConfig, remain: Long): String {
-        if (remain <= 0) return "اكتمل"
+        if (remain <= 0) return if (CopyService.running) "قريباً" else "اكتمل"
         val sessionPosts = (Prefs.loadProgress(this)?.copied ?: 0) - CopyService.sessionStartCopied
         val elapsed = (System.currentTimeMillis() - CopyService.sessionStartMs) / 1000.0
         val perPost = if (CopyService.running && sessionPosts >= 3) elapsed / sessionPosts

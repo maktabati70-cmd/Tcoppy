@@ -11,8 +11,8 @@ android {
         applicationId = "com.alshami.tgcopier"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "3.0"
+        versionCode = 10
+        versionName = "3.3"
     }
 
     buildTypes {

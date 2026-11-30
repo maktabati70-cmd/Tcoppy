@@ -138,7 +138,7 @@
                 </LinearLayout>
                 <LinearLayout style="@style/Tile">
                     <TextView android:id="@+id/tvSkipped" style="@style/TileValue" />
-                    <TextView style="@style/TileLabel" android:text="تم تخطيه" />
+                    <TextView style="@style/TileLabel" android:text="الإجمالي" />
                 </LinearLayout>
                 <LinearLayout style="@style/Tile">
                     <TextView android:id="@+id/tvFailed" style="@style/TileValue" />
