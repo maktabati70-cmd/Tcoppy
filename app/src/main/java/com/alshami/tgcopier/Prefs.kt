@@ -195,6 +195,23 @@ object Prefs {
             .putLong("scan_first", first).putLong("scan_last", last).apply()
     }
 
+    fun setExportFolder(ctx: Context, f: String) { sp(ctx).edit().putString("exp_folder", f).apply() }
+    fun exportFolder(ctx: Context): String = sp(ctx).getString("exp_folder", "") ?: ""
+
+    /** "التاريخ|العنوان" لأول وآخر منشور */
+    fun setScanInfo(ctx: Context, src: String, firstInfo: String, lastInfo: String) {
+        sp(ctx).edit().putString("scan_info_for", src).putString("scan_finfo", firstInfo)
+            .putString("scan_linfo", lastInfo).apply()
+    }
+
+    fun scanInfo(ctx: Context, src: String): Pair<String, String>? {
+        val p = sp(ctx)
+        if (p.getString("scan_info_for", "") != src) return null
+        val f = p.getString("scan_finfo", "") ?: ""
+        if (f.isEmpty()) return null
+        return f to (p.getString("scan_linfo", "") ?: "")
+    }
+
     fun scanFirst(ctx: Context, src: String): Long = scan(ctx, src)?.first ?: 0L
 
     fun clearScan(ctx: Context) {

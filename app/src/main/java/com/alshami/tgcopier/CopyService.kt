@@ -34,6 +34,7 @@ class CopyService : Service() {
         const val ACTION_STOP = "stop"
         const val ACTION_DELETE = "delete"
         const val ACTION_SCAN = "scan"
+        const val ACTION_EXPORT = "export"
         private const val CHANNEL_ID = "copy_progress"
         private const val NOTIF_ID = 7001
         private const val MAX_LOG = 300
@@ -83,6 +84,18 @@ class CopyService : Service() {
             private set
         @Volatile var scanFound = 0L
             private set
+
+        @Volatile var exporting = false
+            private set
+        @Volatile var expPosts = 0L
+            private set
+        @Volatile var expFiles = 0L
+            private set
+
+        fun startExport(ctx: Context, withMedia: Boolean) {
+            ctx.startForegroundService(Intent(ctx, CopyService::class.java).setAction(ACTION_EXPORT)
+                .putExtra("media", withMedia))
+        }
 
         fun startScan(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, CopyService::class.java).setAction(ACTION_SCAN))
@@ -152,6 +165,13 @@ class CopyService : Service() {
             ACTION_STOP -> {
                 stopRequested = true
                 if (worker?.isAlive != true) finishService()
+            }
+            ACTION_EXPORT -> if (!running) {
+                stopRequested = false
+                running = true
+                acquireWakeLock()
+                val media = intent?.getBooleanExtra("media", true) ?: true
+                worker = Thread({ runExport(media) }, "export-worker").also { it.start() }
             }
             ACTION_SCAN -> if (!running) {
                 stopRequested = false
@@ -258,8 +278,7 @@ class CopyService : Service() {
                                     pg = apply(pg, o, extraSkipped = (probe - pg.nextId).toInt())
                                     Prefs.saveProgress(this, pg); current = pg
                                     Prefs.addToday(this, o.copied)
-                                    found = true
-                                    break
+                                    if (o.sent) { found = true; break }
                                 }
                                 probe = o.next
                             }
@@ -332,6 +351,10 @@ class CopyService : Service() {
                         }
 
                         // ---------- اكتشاف نهاية القناة ----------
+                        if (cfg.endId == 0L && missingStreak >= cfg.missingLimit && pg.nextId > minEnd &&
+                            cfg.needsInspect && aheadHasAnything(pg.nextId)) {
+                            missingStreak = 0       // توجد رسائل لاحقة: ليست النهاية
+                        }
                         if (cfg.endId == 0L && missingStreak >= cfg.missingLimit && pg.nextId > minEnd) {
                             log("🏁 وصل النسخ إلى آخر منشور في القناة")
                             pg = pg.copy(nextId = pg.lastFoundId + 1,
@@ -395,17 +418,15 @@ class CopyService : Service() {
     // =====================================================================
 
     /**
-     * يعدّ المنشورات الحقيقية دون إرسال أي رسالة:
-     * 1) يجد أول منشور (تحويل صغير لمحادثتك ثم حذفه).
-     * 2) معايرة: يقارن رد setMessageReaction على منشور موجود ورقم غير موجود.
-     *    إن اختلف الردّان يصبح فحص كل رقم ممكناً بلا إرسال.
-     * 3) يجد آخر منشور ثم يعدّ كل الأرقام بينهما (أو بعيّنات للقنوات الضخمة).
+     * فحص سريع: أول منشور وآخر منشور مع تاريخ وأول سطر من كل منهما، وعدد تقريبي بينهما.
+     * لإيجاد آخر منشور دون إغراق نستخدم setMessageReaction بعد معايرة (لا ترسل أي رسالة)،
+     * وإن لم تنجح المعايرة نستخدم تحويل نوافذ صغيرة.
      */
     private fun runScan() {
         cfg = Prefs.loadConfig(this)
         api = TelegramApi(cfg.token)
         owner = if (cfg.ownerId != 0L) cfg.ownerId.toString() else ""
-        scanning = true; scanDone = 0; scanTotal = 0; scanFound = 0
+        scanning = true; scanDone = 0; scanTotal = 4; scanFound = 0
         var err = ""
         try {
             if (owner.isEmpty()) throw IllegalStateException("الفحص يحتاج معرّفك، اضغط «اكتشاف»")
@@ -414,8 +435,8 @@ class CopyService : Service() {
             val from = if (same) pg!!.nextId else cfg.startId
             val baseDone = if (same) pg!!.copied + pg.filtered + pg.failed else 0L
 
-            // 1) أول منشور: نوافذ صغيرة من 10 أرقام لتجنب الإغراق
-            setStatus("فحص: البحث عن أول منشور…")
+            // 1) أول منشور
+            setStatus("فحص (1/4): البحث عن أول منشور…")
             var first = -1L
             var a = from
             for (i in 0 until 1000) {
@@ -428,79 +449,80 @@ class CopyService : Service() {
             }
             if (first < 0) {
                 Prefs.setScan(this, cfg.source, 0, true, baseDone, from, from)
+                Prefs.setScanInfo(this, cfg.source, "", "")
                 log("نتيجة الفحص: لا توجد منشورات للنسخ")
                 return
             }
+            scanDone = 1
 
-            // 2) المعايرة
-            setStatus("فحص: معايرة…")
+            // 2) آخر منشور
+            setStatus("فحص (2/4): البحث عن آخر منشور…")
             val sigE = sig(api.setReaction(cfg.source, first))
             val sigM = sig(api.setReaction(cfg.source, first + 50_000_000))
-            if (sigE == sigM) throw IllegalStateException(
-                "تلجرام لا يسمح بالفحص الدقيق لهذه القناة (رد تلجرام: $sigE)")
-            fun exists(id: Long): Boolean {
+            val fast = sigE != sigM
+            fun isPost(id: Long): Boolean? {
+                if (!fast) return when (check(id, 1)) { 1 -> true; 0, 2 -> false; else -> null }
                 repeat(5) {
                     val r = try { api.setReaction(cfg.source, id) } catch (e: IOException) { sleepSec(3.0); return@repeat }
                     if (r.code == 429) { sleepSec(r.retryAfter + 1.0); return@repeat }
                     sleepSec(0.07)
                     return sig(r) == sigE
                 }
+                return null
+            }
+            fun hasNear(x: Long): Boolean {
+                if (!fast) { val c = check(x, 20); sleepSec(0.6); return c == 1 || c == 2 }
+                for (j in 0 until 20) { if (stopRequested) return false; if (isPost(x + j) == true) return true }
                 return false
             }
-            fun anyIn(x: Long, n: Int): Boolean {
-                for (j in 0 until n) { if (stopRequested) return false; if (exists(x + j)) return true }
-                return false
-            }
-
-            // 3) آخر منشور: قفزات مضاعفة ثم تنصيف (نافذة 20 رقماً تحسباً للمحذوف)
-            setStatus("فحص: البحث عن آخر منشور…")
             var lo = first
-            var step = 200L
+            var stepLen = 200L
             var hi = -1L
             for (i in 0 until 25) {
                 if (stopRequested) throw InterruptedException()
-                if (anyIn(lo + step, 20)) { lo += step; step *= 2 } else { hi = lo + step; break }
+                if (hasNear(lo + stepLen)) { lo += stepLen; stepLen *= 2 } else { hi = lo + stepLen; break }
             }
-            if (hi < 0) hi = lo + step
+            if (hi < 0) hi = lo + stepLen
             while (hi - lo > 20 && !stopRequested) {
                 val mid = (lo + hi) / 2
-                if (anyIn(mid, 20)) lo = mid else hi = mid
+                if (hasNear(mid)) lo = mid else hi = mid
             }
-            val end = if (cfg.endId > 0) minOf(cfg.endId, hi + 20) else hi + 20
+            var last = lo
+            for (id in (hi + 20) downTo lo) {
+                if (stopRequested) throw InterruptedException()
+                if (isPost(id) == true) { last = id; break }
+            }
+            if (cfg.endId > 0 && last > cfg.endId) last = cfg.endId
+            scanDone = 2
 
-            // 4) العدّ
-            val span = end - first + 1
-            var total: Long
-            val exact: Boolean
-            var last = first
-            if (span <= 5000) {
-                scanTotal = span
-                total = 0
-                for (id in first..end) {
-                    if (stopRequested) throw InterruptedException()
-                    if (exists(id)) { total++; last = id }
-                    scanDone = id - first + 1; scanFound = total
-                    setStatus("فحص: ${scanDone} من ${scanTotal} · وُجد $total منشور")
-                }
-                exact = true
-            } else {
-                val k = 1500
-                scanTotal = k.toLong()
-                var hits = 0L
+            // 3) جلب المنشورين
+            setStatus("فحص (3/4): جلب أول وآخر منشور…")
+            val fInfo = describe(first)
+            val lInfo = if (last == first) fInfo else describe(last)
+            scanDone = 3
+
+            // 4) عدد تقريبي (عيّنات بلا إرسال عند توفر الطريقة السريعة)
+            setStatus("فحص (4/4): تقدير العدد…")
+            val span = last - first + 1
+            var total = span
+            var exact = false
+            if (fast) {
+                val k = minOf(span, 150L).toInt()
+                var hits = 0
                 for (i in 0 until k) {
                     if (stopRequested) throw InterruptedException()
-                    val id = first + (span - 1) * i / (k - 1)
-                    if (exists(id)) { hits++; last = maxOf(last, id) }
-                    scanDone = (i + 1).toLong()
-                    scanFound = (span.toDouble() * hits / (i + 1)).toLong()
-                    setStatus("فحص بالعيّنات: ${i + 1} من $k")
+                    val id = if (k <= 1) first else first + (span - 1) * i / (k - 1)
+                    if (isPost(id) == true) hits++
                 }
-                total = (span.toDouble() * hits / k).toLong()
-                exact = false
+                exact = span <= 150
+                total = if (exact) hits.toLong() else (span.toDouble() * hits / k).toLong()
             }
+            scanFound = total
+            scanDone = 4
             Prefs.setScan(this, cfg.source, total, exact, baseDone, first, last)
+            Prefs.setScanInfo(this, cfg.source, fInfo, lInfo)
             Prefs.setSrcLast(this, cfg.source, last, stamp = true)
-            val msg = "نتيجة الفحص: ${if (exact) "" else "نحو "}$total منشور حقيقي"
+            val msg = "نتيجة الفحص: ${if (exact) "" else "نحو "}$total منشور، من #$first إلى #$last"
             log(msg); report(msg)
         } catch (e: InterruptedException) {
             log("⏸ أوقفت الفحص")
@@ -515,6 +537,196 @@ class CopyService : Service() {
             running = false
             finishService()
         }
+    }
+
+    // =====================================================================
+    //              التصدير: حفظ محتوى القناة في مجلد على الهاتف
+    // =====================================================================
+
+    private val maxDownload = 20L * 1024 * 1024        // حد Bot API للتنزيل
+
+    private fun postLink(id: Long): String? = when {
+        cfg.source.startsWith("@") -> "https://t.me/${cfg.source.removePrefix("@")}/$id"
+        cfg.source.startsWith("-100") -> "https://t.me/c/${cfg.source.removePrefix("-100")}/$id"
+        else -> null
+    }
+
+    private fun runExport(withMedia: Boolean) {
+        cfg = Prefs.loadConfig(this)
+        api = TelegramApi(cfg.token)
+        owner = if (cfg.ownerId != 0L) cfg.ownerId.toString() else ""
+        peeked.clear()
+        exporting = true; expPosts = 0; expFiles = 0
+        var err = ""
+        val posts = ArrayList<ExportPost>()
+        val title = try {
+            (api.getChat(cfg.source).result as? JSONObject)?.optString("title") ?: cfg.source
+        } catch (e: Exception) { cfg.source }
+        val folder = ExportWriter.safeName(cfg.source.removePrefix("@") + "_" +
+                SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()))
+        val w = ExportWriter(this, folder)
+        Prefs.setExportFolder(this, folder)
+
+        fun flush() {
+            val html = ExportPage.build(title, cfg.source, posts) { postLink(it) }
+            w.write("index.html", "text/html") { it.write(html.toByteArray(Charsets.UTF_8)) }
+        }
+
+        try {
+            if (owner.isEmpty()) throw IllegalStateException("التصدير يحتاج معرّفك، اضغط «اكتشاف»")
+            var id = maxOf(cfg.startId, Prefs.scanFirst(this, cfg.source))
+            val end = cfg.endId
+            var streak = 0
+            log("بدء التصدير إلى: Download/TgCopier/$folder")
+            while (!stopRequested) {
+                if (end > 0 && id > end) break
+                // تجاوز الفراغات بسرعة
+                if (streak >= 1) {
+                    setStatus("تصدير: البحث عن المنشور التالي…")
+                    val f = firstExisting(id, 100)
+                    if (f == -1L) {
+                        id += 100; streak += 100
+                        if (end == 0L && streak >= 300) { if (aheadHasAnything(id)) streak = 0 else break }
+                        continue
+                    }
+                    if (f > id) id = f
+                }
+                lastWasService = false
+                val (e, m) = inspect(id)
+                when (e) {
+                    is Out.Rate -> { sleepSec(e.sec + 1.0); continue }
+                    is Out.Fatal -> throw IllegalStateException(e.msg)
+                    is Out.Net -> { sleepSec(5.0); continue }
+                    is Out.Done -> { id++; continue }
+                    null -> {}
+                }
+                if (m == null) {
+                    streak = if (lastWasService) 0 else streak + 1
+                    if (end == 0L && streak >= 300) { if (aheadHasAnything(id + 1)) streak = 0 else break }
+                    id++
+                    continue
+                }
+                streak = 0
+
+                // نص المنشور، ودمج عناصر الألبوم في منشور واحد
+                val group = m.optString("media_group_id", "")
+                val txtHtml = Content.toHtml(Content.text(m), Content.entities(m))
+                val prev = posts.lastOrNull()
+                val post = if (group.isNotEmpty() && prev != null && prev.group == group) prev
+                           else ExportPost(id, Content.originDate(m), "", group).also { posts.add(it) }
+                if (txtHtml.isNotBlank()) post.html = if (post.html.isBlank()) txtHtml else post.html + "\n" + txtHtml
+
+                if (withMedia) saveMedia(m, id, w, post)
+                expPosts = posts.size.toLong()
+                setStatus("تصدير: ${posts.size} منشور، ${expFiles} ملف")
+                if (posts.size % 10 == 0) flush()
+                id++
+                sleepSec(1.2)                           // لتجنب حد السرعة في محادثتك مع البوت
+            }
+        } catch (e: IllegalStateException) {
+            err = e.message ?: "خطأ"
+        } catch (e: InterruptedException) {
+        } catch (e: Exception) {
+            err = e.message ?: "خطأ"
+        }
+        flush()
+        when {
+            err.isNotEmpty() -> { log("❌ توقف التصدير: $err"); setStatus("❌ توقف التصدير — راجع السجل") }
+            stopRequested -> { log("⏸ أوقفت التصدير بعد ${posts.size} منشور (المحفوظ صالح للفتح)"); setStatus("⏸ توقف التصدير") }
+            else -> {
+                log("✅ اكتمل التصدير: ${posts.size} منشور و$expFiles ملف في Download/TgCopier/$folder")
+                setStatus("🏁 اكتمل التصدير")
+            }
+        }
+        report("📦 التصدير: ${posts.size} منشور و$expFiles ملف\nالمجلد: Download/TgCopier/$folder")
+        exporting = false
+        running = false
+        finishService()
+    }
+
+    /** تنزيل ملفات منشور (الأصغر من 20MB) إلى مجلد التصدير */
+    private fun saveMedia(m: JSONObject, id: Long, w: ExportWriter, post: ExportPost) {
+        data class F(val fid: String, val size: Long, val name: String, val kind: String, val mime: String)
+        val f: F? = when {
+            m.has("photo") -> m.optJSONArray("photo")?.let { arr ->
+                if (arr.length() == 0) null else arr.getJSONObject(arr.length() - 1).let {
+                    F(it.optString("file_id"), it.optLong("file_size"), "$id.jpg", "photo", "image/jpeg")
+                }
+            }
+            m.has("video") -> m.getJSONObject("video").let {
+                F(it.optString("file_id"), it.optLong("file_size"), "${id}_" + it.optString("file_name", "video.mp4").ifEmpty { "video.mp4" }, "video", "video/mp4")
+            }
+            m.has("animation") -> m.getJSONObject("animation").let {
+                F(it.optString("file_id"), it.optLong("file_size"), "${id}_anim.mp4", "video", "video/mp4")
+            }
+            m.has("video_note") -> m.getJSONObject("video_note").let {
+                F(it.optString("file_id"), it.optLong("file_size"), "${id}_round.mp4", "video", "video/mp4")
+            }
+            m.has("audio") -> m.getJSONObject("audio").let {
+                F(it.optString("file_id"), it.optLong("file_size"), "${id}_" + it.optString("file_name", "audio.mp3").ifEmpty { "audio.mp3" }, "audio",
+                    it.optString("mime_type", "audio/mpeg"))
+            }
+            m.has("voice") -> m.getJSONObject("voice").let {
+                F(it.optString("file_id"), it.optLong("file_size"), "${id}_voice.ogg", "audio", "audio/ogg")
+            }
+            m.has("document") -> m.getJSONObject("document").let {
+                F(it.optString("file_id"), it.optLong("file_size"), "${id}_" + it.optString("file_name", "file").ifEmpty { "file" }, "file",
+                    it.optString("mime_type", "application/octet-stream"))
+            }
+            else -> null
+        }
+        if (f == null || f.fid.isEmpty()) return
+        val name = ExportWriter.safeName(f.name)
+        val mb = String.format(Locale.US, "%.1f", f.size / 1048576.0)
+        if (f.size > maxDownload) {
+            post.skipped.add("ملف أكبر من 20MB ($mb MB) لم يُنزّل: $name. افتحه من رابط تلجرام")
+            return
+        }
+        try {
+            val r = api.getFile(f.fid)
+            val path = (r.result as? JSONObject)?.optString("file_path") ?: ""
+            if (!r.ok || path.isEmpty()) { post.skipped.add("تعذّر تنزيل $name: ${r.description}"); return }
+            setStatus("تصدير: تنزيل $name ($mb MB)…")
+            var ioErr: Exception? = null
+            val ok = w.write(name, f.mime) { out ->
+                try { api.download(path, out) } catch (e: Exception) { ioErr = e }
+            }
+            if (ok && ioErr == null) { post.files.add(name to f.kind); expFiles++ }
+            else post.skipped.add("تعذّر تنزيل $name")
+        } catch (e: Exception) {
+            post.skipped.add("تعذّر تنزيل $name")
+        }
+    }
+
+    /** "التاريخ|أول سطر" لمنشور، بقراءته عبر محادثة المالك ثم الحذف */
+    private fun describe(id: Long): String {
+        val r = api.forwardOne(owner, cfg.source, id)
+        if (!r.ok) return "|"
+        val m = r.result as JSONObject
+        try { api.deleteMessage(owner, m.getLong("message_id")) } catch (_: Exception) {}
+        val d = Content.originDate(m)
+        val date = if (d > 0) SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(d * 1000)) else ""
+        val line = Content.text(m).lines().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(90)
+        val kind = Content.categoryName(Content.category(m))
+        val title = when {
+            line != null && Content.category(m) == "text" -> line
+            line != null -> "[$kind] $line"
+            else -> m.optJSONObject("document")?.optString("file_name")?.takeIf { it.isNotEmpty() }?.let { "[$kind] $it" } ?: "[$kind]"
+        }
+        return "$date|$title"
+    }
+
+    /** هل توجد أي رسالة (منشور أو رسالة نظام) في 2000 رقم قادمة؟ */
+    private fun aheadHasAnything(from: Long): Boolean {
+        setStatus("التحقق من وجود منشورات لاحقة…")
+        for (k in 0 until 40) {
+            if (stopRequested) return true
+            when (check(from + k * 50, 50)) {
+                0 -> sleepSec(0.4)
+                else -> return true          // منشور، أو رسالة نظام، أو غير معروف: لا ننهي
+            }
+        }
+        return false
     }
 
     private fun sig(r: ApiResult): String =
@@ -646,7 +858,8 @@ class CopyService : Service() {
                 }
                 Out.Done(copied = n, missing = count - n, next = next, lastFound = lastFound, sent = n > 0)
             }
-            isMissing(r) -> Out.Done(missing = count, next = next)
+            isMissing(r) -> Out.Done(missing = count, next = next,
+                lastFound = if (r.description.contains("can't be", true)) next - 1 else -1)
             else -> {
                 log("⚠ تعذّر نشر منشور: ${r.description}")
                 Out.Done(failed = count, next = next)
@@ -669,17 +882,23 @@ class CopyService : Service() {
             return null to m
         }
         if (isMissing(r)) {
-            if (r.description.contains("can't be", true)) skipSys++
+            lastWasService = r.description.contains("can't be", true)
+            if (lastWasService) skipSys++
             return null to null
         }
         log("⚠ تعذّر قراءة منشور: ${r.description}")
         return Out.Done(failed = 1, next = id + 1, lastFound = id) to null
     }
 
+    /** آخر رقم قُرئ كان رسالة نظام (انضمام/مغادرة/تثبيت…) */
+    private var lastWasService = false
+
     private fun processPost(id: Long): Out {
+        lastWasService = false
         val (err, first) = inspect(id)
         if (err != null) return err
-        if (first == null) return Out.Done(missing = 1, next = id + 1)
+        // رسالة النظام لا تُنسخ، لكنها دليل أن القناة مستمرة
+        if (first == null) return Out.Done(missing = 1, next = id + 1, lastFound = if (lastWasService) id else -1)
 
         // ----- تجميع الألبوم -----
         val post = mutableListOf(first)

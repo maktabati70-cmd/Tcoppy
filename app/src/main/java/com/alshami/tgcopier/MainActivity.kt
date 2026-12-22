@@ -132,6 +132,11 @@ class MainActivity : Activity() {
         }
         findViewById<Button>(R.id.btnDelete).setOnClickListener { onDeleteClicked() }
         findViewById<Button>(R.id.btnScan).setOnClickListener { onScanClicked() }
+        setupExpander(R.id.btnExpSection, R.id.expBox, R.id.ivExpChevron, null)
+        findViewById<Button>(R.id.btnExport).setOnClickListener { onExportClicked() }
+        findViewById<Button>(R.id.btnShareDrive).setOnClickListener { shareToDrive() }
+        findViewById<View>(R.id.rowFirst).setOnClickListener { openPost(true) }
+        findViewById<View>(R.id.rowLast).setOnClickListener { openPost(false) }
 
         // السجل يمرَّر داخل الصفحة دون أن تتحرك الصفحة معه
         findViewById<ScrollView>(R.id.logScroll).setOnTouchListener { v, _ ->
@@ -513,6 +518,59 @@ class MainActivity : Activity() {
         toast("بدأ فحص القناة")
     }
 
+    // ---------------- التصدير ----------------
+
+    private fun onExportClicked() {
+        if (CopyService.running) { toast("أوقف العملية الجارية أولاً"); return }
+        val c = saveForm()
+        when {
+            c.token.isEmpty() -> { toast("أدخل توكن البوت أولاً"); return }
+            c.source.isEmpty() -> { toast("أدخل القناة الأصلية"); return }
+            c.ownerId == 0L -> { toast("الحفظ يحتاج معرّفك، اضغط «اكتشاف»"); return }
+        }
+        if (Build.VERSION.SDK_INT < 29 &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 2)
+            toast("اسمح بالوصول للتخزين ثم اضغط «بدء الحفظ» مجدداً")
+            return
+        }
+        CopyService.startExport(this, findViewById<CompoundButton>(R.id.cbExpMedia).isChecked)
+        toast("بدأ حفظ القناة")
+    }
+
+    /** يرسل كل ملفات آخر تصدير إلى تطبيق Google Drive (أو أي تطبيق تختاره) */
+    private fun shareToDrive() {
+        val folder = Prefs.exportFolder(this)
+        if (folder.isEmpty()) { toast("احفظ القناة أولاً"); return }
+        if (Build.VERSION.SDK_INT < 29) {
+            toast("افتح مجلد Download/TgCopier/$folder من تطبيق الملفات وارفعه إلى درايف"); return
+        }
+        val uris = ExportWriter.listUris(this, folder)
+        if (uris.isEmpty()) { toast("لم أجد ملفات في مجلد الحفظ"); return }
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(Intent(send).setPackage("com.google.android.apps.docs"))
+        } catch (e: Exception) {
+            startActivity(Intent.createChooser(send, "رفع ${uris.size} ملف إلى"))
+        }
+    }
+
+    private fun openPost(first: Boolean) {
+        val c = Prefs.loadConfig(this)
+        val sc = Prefs.scan(this, c.source) ?: return
+        val id = if (first) sc.first else sc.last
+        val url = when {
+            c.source.startsWith("@") -> "https://t.me/${c.source.removePrefix("@")}/$id"
+            c.source.startsWith("-100") -> "https://t.me/c/${c.source.removePrefix("-100")}/$id"
+            else -> return
+        }
+        openUrl(url)
+    }
+
     // ---------------- الحذف ----------------
 
     private fun onDeleteClicked() {
@@ -620,7 +678,28 @@ class MainActivity : Activity() {
         btnStart.isEnabled = !running
         btnStart.text = if (pg != null && !pg.finished && pg.source == c.source && pg.target == c.target) "متابعة النسخ" else "بدء النسخ"
         btnStop.isEnabled = running
-        findViewById<Button>(R.id.btnScan).apply { isEnabled = !running; alpha = if (running) 0.45f else 1f }
+        for (bid in intArrayOf(R.id.btnScan, R.id.btnExport, R.id.btnDelete))
+            findViewById<Button>(bid).apply { isEnabled = !running; alpha = if (running) 0.45f else 1f }
+        val folder = Prefs.exportFolder(this)
+        findViewById<TextView>(R.id.tvExpFolder).apply {
+            visibility = if (folder.isEmpty()) View.GONE else View.VISIBLE
+            text = "آخر حفظ: Download/TgCopier/$folder"
+        }
+
+        // ---- بطاقة نتيجة الفحص ----
+        val info = Prefs.scanInfo(this, c.source)
+        val sr = Prefs.scan(this, c.source)
+        findViewById<View>(R.id.scanCard).visibility = if (info != null && sr != null) View.VISIBLE else View.GONE
+        if (info != null && sr != null) {
+            fun meta(id: Long, i: String, label: String) =
+                "$label  ·  #$id" + (i.substringBefore('|').let { if (it.isEmpty()) "" else "  ·  $it" })
+            findViewById<TextView>(R.id.tvFirstMeta).text = meta(sr.first, info.first, "أول منشور")
+            findViewById<TextView>(R.id.tvFirstText).text = info.first.substringAfter('|').ifEmpty { "—" }
+            findViewById<TextView>(R.id.tvLastMeta).text = meta(sr.last, info.second, "آخر منشور")
+            findViewById<TextView>(R.id.tvLastText).text = info.second.substringAfter('|').ifEmpty { "—" }
+            findViewById<TextView>(R.id.tvScanCount).text =
+                (if (sr.exact) "" else "نحو ") + fmtNum(sr.total) + " منشور"
+        }
         btnStop.alpha = if (running) 1f else 0.45f
 
         // ---- الأرقام ----
@@ -632,8 +711,8 @@ class MainActivity : Activity() {
             bar.indeterminate = total == 0L
             bar.setProgress(frac.toFloat())
             bar.active = true
-            tvPosition.text = if (total > 0) "فحص القناة · وُجد ${fmtNum(CopyService.scanFound)} منشور حتى الآن" else "فحص القناة…"
-            tvSkipped.text = if (total > 0) fmtNum(CopyService.scanFound) else "—"
+            tvPosition.text = "فحص القناة: الخطوة ${minOf(CopyService.scanDone + 1, total)} من $total"
+            tvSkipped.text = "—"
             tvRemain.text = "—"
             tvEta.text = "بعد انتهاء الفحص"
         } else if (pg == null && scanRes != null) {
@@ -645,6 +724,15 @@ class MainActivity : Activity() {
             tvSkipped.text = approx + fmtNum(scanRes.total)
             tvRemain.text = approx + fmtNum(scanRes.total)
             tvEta.text = etaText(c, scanRes.total)
+        } else if (running && CopyService.exporting) {
+            val tot = scanRes?.total ?: 0L
+            val frac = if (tot > 0) (CopyService.expPosts.toDouble() / tot).coerceAtMost(1.0) else 0.0
+            tvPercent.text = if (tot > 0) "${(frac * 100).toInt()}%" else ""
+            bar.indeterminate = tot == 0L
+            bar.setProgress(frac.toFloat())
+            bar.active = true
+            tvPosition.text = "حفظ القناة: ${fmtNum(CopyService.expPosts)} منشور، ${fmtNum(CopyService.expFiles)} ملف"
+            tvEta.text = "—"
         } else if (running && CopyService.deleting) {
             val total = CopyService.delTotal.coerceAtLeast(1)
             val frac = CopyService.delDone.toDouble() / total

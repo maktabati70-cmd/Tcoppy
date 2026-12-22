@@ -211,6 +211,71 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- ================= نتيجة الفحص ================= -->
+        <LinearLayout android:id="@+id/scanCard" style="@style/Card" android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView style="@style/CardTitle" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_marginBottom="0dp" android:text="نتيجة الفحص" />
+                <TextView
+                    android:id="@+id/tvScanCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/pill_bg"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="4dp"
+                    android:textColor="@color/accent"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout
+                android:id="@+id/rowFirst"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/tile_bg"
+                android:foreground="?android:attr/selectableItemBackground"
+                android:orientation="vertical"
+                android:padding="12dp">
+                <TextView android:id="@+id/tvFirstMeta" style="@style/TileLabel" android:layout_marginTop="0dp" />
+                <TextView
+                    android:id="@+id/tvFirstText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:textColor="@color/text"
+                    android:textSize="14sp" />
+            </LinearLayout>
+            <LinearLayout
+                android:id="@+id/rowLast"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/tile_bg"
+                android:foreground="?android:attr/selectableItemBackground"
+                android:orientation="vertical"
+                android:padding="12dp">
+                <TextView android:id="@+id/tvLastMeta" style="@style/TileLabel" android:layout_marginTop="0dp" />
+                <TextView
+                    android:id="@+id/tvLastText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:textColor="@color/text"
+                    android:textSize="14sp" />
+            </LinearLayout>
+            <TextView style="@style/Hint" android:text="اضغط على المنشور لفتحه في تلجرام." />
+        </LinearLayout>
+
         <!-- ================= الإعداد الأساسي ================= -->
         <LinearLayout style="@style/Card">
             <TextView style="@style/CardTitle" android:text="الإعداد الأساسي" />
@@ -472,6 +537,62 @@
                     android:layout_marginTop="14dp"
                     android:text="استثناء التطبيق من توفير البطارية" />
             </LinearLayout>
+        </LinearLayout>
+
+        <!-- ================= التصدير ================= -->
+        <LinearLayout android:id="@+id/btnExpSection" style="@style/Expander"
+            android:layout_marginTop="12dp">
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="حفظ القناة في الهاتف ودرايف"
+                    android:textColor="@color/text"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="النصوص والصور والملفات مع صفحة فهرس"
+                    android:textColor="@color/muted"
+                    android:textSize="12sp" />
+            </LinearLayout>
+            <ImageView
+                android:id="@+id/ivExpChevron"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_chevron" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/expBox"
+            style="@style/Card"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="0dp"
+            android:visibility="gone">
+            <Switch android:id="@+id/cbExpMedia" style="@style/Toggle" android:checked="true"
+                android:text="تنزيل الصور والفيديو والملفات" />
+            <TextView style="@style/Hint" android:layout_marginTop="0dp"
+                android:text="يُحفظ في: التنزيلات / TgCopier / اسم القناة. يستخدم نفس القناة الأصلية ونقطة التوقف من الإعداد الأساسي. الملفات الأكبر من 20MB لا يسمح تلجرام للبوت بتنزيلها، فيُحفظ رابطها فقط." />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="-4dp"
+                android:layout_marginEnd="-4dp"
+                android:layout_marginTop="14dp"
+                android:orientation="horizontal">
+                <Button android:id="@+id/btnExport" style="@style/BtnPrimary" android:text="بدء الحفظ" />
+                <Button android:id="@+id/btnShareDrive" style="@style/BtnTonal"
+                    android:layout_height="50dp" android:text="رفع إلى درايف" />
+            </LinearLayout>
+            <TextView
+                android:id="@+id/tvExpFolder"
+                style="@style/Hint"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- ================= حذف المنشورات ================= -->

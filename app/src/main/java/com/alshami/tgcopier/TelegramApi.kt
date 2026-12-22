@@ -123,6 +123,22 @@ class TelegramApi(private val token: String) {
         call("setMessageReaction", JSONObject().put("chat_id", chat).put("message_id", id)
             .put("reaction", JSONArray()))
 
+    fun getFile(fileId: String) = call("getFile", JSONObject().put("file_id", fileId))
+
+    /** تنزيل ملف من خوادم تلجرام (حتى 20MB حسب حدود Bot API) إلى out */
+    @Throws(IOException::class)
+    fun download(filePath: String, out: java.io.OutputStream) {
+        val conn = URL("https://api.telegram.org/file/bot$token/$filePath").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 120_000
+            if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+            conn.inputStream.use { it.copyTo(out, 64 * 1024) }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun getUpdates(offset: Long, timeoutSec: Int) =
         call("getUpdates", JSONObject().put("offset", offset).put("timeout", timeoutSec)
             .put("allowed_updates", JSONArray().put("message")))
